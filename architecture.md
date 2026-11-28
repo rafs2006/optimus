@@ -60,6 +60,15 @@ Authoritative version with tables, subjects, and stream config lives at
   poison and counted, not retried.
 - **Fail-closed safety**: any image the sandboxed decoder can't handle within
   its CPU / memory / pixel / frame / wall-time limits yields a `NON_DECISION`.
+- **Bounded risk scan**: since #84 the OCR/QR scan of an unmatched image runs
+  in a short-lived child process per image under CPU, address-space, file-size
+  and core limits, a wall timeout of the OCR budget plus 30 s, and an
+  allowlisted environment with no `OPTIMUS_*` settings; at most two run at once
+  per detection worker, and any child failure is "nothing noteworthy". The
+  service process never imports OpenCV, so its memory no longer grows with the
+  images it has seen. This limits resources; it is not an isolation boundary
+  (same user). See [`docs/architecture.md`](docs/architecture.md#risk-scan-sandbox)
+  and the throughput and `ack_wait` notes in [`docs/capacity.md`](docs/capacity.md#known-limits).
 - **At-least-once + idempotency**: Redis-backed per-attachment idempotency keys
   make redelivery safe.
 - **Discord-side controls** live in `moderation`: circuit breaker, per-guild
@@ -347,6 +356,13 @@ the plan is versioned with the code.
 - Default preset on join is `strict`. Balanced gives 0.979 recall at zero FP on
   the eval corpus (see `docs/eval/detection-eval-report.md`); worth revisiting
   once the OCR/QR lane is measured (item 1).
+- The risk-scan concurrency limit (2 per worker) and child memory limit
+  (2 GiB) are constants since #84, not settings, because `core/config.py` is at
+  its size ceiling. In distributed mode, time a message waits for a scan slot
+  counts against `ack_wait`; #84 documents the tuning rule in
+  `docs/capacity.md` and leaves extending the ack deadline while a handler is
+  still working as a follow-up to the bus. Should both limits become settings
+  when `core/config.py` is split, and should the bus extend in-progress acks?
 - Is `simple` mode a permanent supported path or a demo? If permanent, it
   deserves its own capacity note in `docs/capacity.md` (currently focused on
   distributed).
@@ -355,7 +371,7 @@ the plan is versioned with the code.
 
 - Event contracts: [`src/optimus/contracts/events.py`](src/optimus/contracts/events.py)
 - Bus (JetStream / in-process): [`src/optimus/bus/`](src/optimus/bus/)
-- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/)
+- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/); the risk-scan child and its parent-side sandbox live in [`src/optimus/services/detection/`](src/optimus/services/detection/) (`riskscan_child.py`, `riskscan_sandbox.py`, since #84)
 - Services: [`src/optimus/services/`](src/optimus/services/)
 - Code more than one service needs (review cards, permissions, failures, outcomes, audit reasons): [`src/optimus/shared/`](src/optimus/shared/). Services never import each other; CI enforces that with `lint-imports` and caps file and function size with `scripts/check_structure.py` (since #80). Since #83 the file-size ceilings cover every `*.py` file git knows about (application code, tests, scripts and benchmarks; applied Alembic revisions in `migrations/versions/` are exempt), while function size and complexity stay scoped to `src/optimus`; an oversized file is split by domain, one concern per module. Agent rules are in [`AGENTS.md`](AGENTS.md); see [`docs/architecture.md`](docs/architecture.md#code-boundaries-and-size)
 - Core resilience (circuit, ratelimit, idempotency, readiness): [`src/optimus/core/`](src/optimus/core/)
@@ -397,3 +413,5 @@ the plan is versioned with the code.
 <!-- decision:rafs2006/optimus#82 --> Applied: a moderator's False positive, Whitelist image or Dismiss on any of a settled uploader's cards after the settlement ends it, read from the database before each quiet removal, and a failed read sends the image to a moderator - from #82.
 
 <!-- decision:rafs2006/optimus#83 --> Applied: the structure gate's file-size ceilings extend from `src/optimus` to every hand-written `*.py` file git knows about (tests, scripts, benchmarks; applied migrations exempt), and oversized files are split by domain rather than by packing lines or arbitrary cuts - from #83.
+
+<!-- decision:rafs2006/optimus#84 --> Applied: the OCR/QR risk scan runs in a short-lived, resource-limited child process per unmatched image with an allowlisted environment and at most two concurrent scans per worker, so the service process never parses untrusted images with OpenCV itself; this bounds resources and is not an isolation boundary - from #84.
