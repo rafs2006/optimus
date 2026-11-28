@@ -30,7 +30,7 @@ The numbers below assume one very large, very active server:
 
 | Axis | Result | Limit / action |
 | ---- | ------ | -------------- |
-| Image burst absorption | **PASS** | in-flight bounded, no redelivery storm; surplus buffers in JetStream |
+| Image burst absorption | **PASS** (hash lane) | in-flight bounded, no redelivery storm; surplus buffers in JetStream. Slow OCR scans queued in distributed mode are the exception, see [Known limits](#known-limits) |
 | NATS payload | **BUG FOUND + FIXED** | 8 MiB inline images failed publish on the 1 MiB NATS default; now validated at startup + compose raised to 12 MiB |
 | Index scaling (query latency) | **FIXED** | switched BK-tree → multi-index hashing (MIH); radius-18 query now **2.8 ms p50 at 10k, 24 ms at 100k, 134 ms at 500k** (was 7 / 118 / 623 ms) on uniform-random hashes — 2.6×/4.9×/4.6× faster, and far better on real clustered hashes |
 | Index memory / build | **FINE** | MIH ~406 B/entry (~194 MB at 500k, *lower* than the BK-tree's ~238 MB); cold build 4.7 s at 500k |
@@ -309,6 +309,43 @@ here and scale the one axis that turns red:
   traffic rather than trusting that figure. A corpus benchmark for this lane is
   outstanding work, tracked as improvement plan item #1 in
   [the root architecture doc](../architecture.md).
+* **The OCR lane's memory is paid per scan, not kept.** Each unmatched image is
+  scanned in a child process that exits afterwards (see
+  [Risk-scan sandbox](architecture.md#risk-scan-sandbox)). Measured on a 4-core
+  machine with synthetic images: a child peaks at about 400 MB resident for a
+  24 MP image and needs between 512 and 768 MB of address space depending on
+  the content, against a 2 GiB limit; starting the interpreter and importing
+  OpenCV adds about 0.4 s per image. The child is single-threaded, so a very
+  large image scans slower than it did on the service's thread pool (a 24 MP
+  photo-like JPEG: about 8 s against 5 s). At most two scans run at once per
+  worker (`RISK_SCAN_MAX_CONCURRENT`), so budget for two such children on top
+  of the service's own footprint when traffic is bursty. Sustained
+  throughput is therefore two scans at a time, however many cores there are.
+  How that compares with the old in-process thread pool depended on the
+  workload: over a few hundred scans of mixed sizes (0.5 to 24 MP) it ranged
+  from about the same (default 8 s OCR budget, where concurrent in-process
+  Tesseract runs slowed each other down) to about three times slower (1 s OCR
+  budget, where the thread pool kept all four cores busy). Measure with your
+  own traffic before relying on this lane at volume. Each scan is cut off at the OCR budget plus
+  30 s. The service process itself no longer grows with the size
+  of the images it has seen. Like the timings above, these numbers come from
+  one machine and synthetic inputs, not from a corpus.
+* **In distributed mode, time queued for a scan counts against `ack_wait`.**
+  A message's redelivery timer starts when the consumer fetches it, and up to
+  `detection_max_inflight` fetched messages can wait for the two scan slots.
+  The last of them waits about `detection_max_inflight / 2` scans, so with the
+  defaults (10 in flight, 60 s `ack_wait`) redelivery starts once scans average
+  above about 12 s each, and above about 6 s with 20 in flight; a burst of
+  very large unmatched images on a small host can get there. The "no
+  redelivery storm" result of experiment 2 was measured on the hash lane
+  (about 1 s per image) and does not cover this. With Redis the idempotency
+  guard turns the redelivery into a skipped duplicate; without it the image is
+  scanned again, which adds load to a lane that is already full. If this lane
+  runs hot, raise `OPTIMUS_DETECTION_ACK_WAIT_SECONDS` or lower
+  `OPTIMUS_DETECTION_MAX_INFLIGHT` so that
+  `ack_wait > (max_inflight / 2) x your slowest typical scan`. Simple mode is
+  not affected: its in-process bus has no ack timer, and a full queue only
+  makes the publisher wait.
 * **Per-guild action rate, not the Discord global limit, throttles one big
   guild.** Tune `mod_action_rate_*` for the server. PROTECT actions are always
   admitted and wait for a token, but a raid that outlasts the wait and retries
