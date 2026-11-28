@@ -214,8 +214,10 @@ Two reasons it is a process and not a thread:
 - **Bounds.** The scan used to parse untrusted bytes with OpenCV inside the
   service process with no memory, CPU or time limit, so one hostile image could
   take the service down. The child gets the limits above, and its environment
-  carries neither the `OPTIMUS_*` settings (the bot token among them) nor
-  `AWS_*` credentials.
+  is built from a short allowlist (`PATH`, the locale, `TESSDATA_PREFIX` and
+  the like), so nothing outside that list reaches it: not the `OPTIMUS_*`
+  settings (the bot token among them), not any other variable set on the
+  service, tuning variables such as `OPENCV_*` or `LD_PRELOAD` included.
 
 This bounds resources; it is not an isolation boundary. The child runs as the
 same user as the service, so code execution inside it could still read that

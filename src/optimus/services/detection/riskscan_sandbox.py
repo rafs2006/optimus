@@ -126,12 +126,39 @@ _CHILD_ENV_OVERRIDES = {
     "OPENCV_FOR_THREADS_NUM": "1",
     "MALLOC_ARENA_MAX": "2",
 }
-#: Left out of the child's environment: the service settings (``OPTIMUS_*``,
-#: the bot token among them) and cloud credentials for the evidence store.
-#: The child needs none of them. This keeps them out of the scanner's own
-#: memory and of anything it execs; it does not hide them from code running
-#: as the same user (see the module docstring).
-_SECRET_ENV_PREFIXES = ("OPTIMUS_", "AWS_")
+#: The only inherited variables the child gets: where programs, libraries and
+#: Tesseract's data are, the home directory, the locale and time zone, and the
+#: interpreter's own switches. This is an allowlist so that the service
+#: settings (``OPTIMUS_*``, the bot token among them) and any secret the host
+#: injects under a name nobody thought of (a database URL, a platform token)
+#: stay out of a process that parses hostile images. It keeps them out of the
+#: scanner's own memory and of anything it execs; it does not hide them from
+#: code running as the same user (see the module docstring). Tuning variables
+#: set on the service (``OPENCV_*``, ``LD_PRELOAD``, ...) do not reach the
+#: child either.
+_INHERITED_ENV = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_COLLATE",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "TZ",
+        "TESSDATA_PREFIX",
+        "LD_LIBRARY_PATH",
+        "VIRTUAL_ENV",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+    }
+)
 
 #: Event names are code constants, so they are safe to repeat in the service
 #: log; the rest of a child log line can quote what was read from the image.
@@ -142,7 +169,7 @@ _MAX_CHILD_EVENTS = 8
 
 
 def _child_env(tmpdir: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_SECRET_ENV_PREFIXES)}
+    env = {k: v for k, v in os.environ.items() if k in _INHERITED_ENV}
     env.update(_CHILD_ENV_OVERRIDES)
     # pytesseract's temporary files go where the parent can remove them even
     # when the child is killed in the middle of OCR.
@@ -177,6 +204,10 @@ def _kill_group(proc: subprocess.Popen[bytes]) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     with contextlib.suppress(Exception):
         proc.wait(timeout=5)
+    # After a timeout ``communicate`` leaves the pipe to the child open.
+    if proc.stdin is not None:
+        with contextlib.suppress(OSError, ValueError):
+            proc.stdin.close()
 
 
 def _child_said(err: IO[bytes]) -> tuple[list[str], str | None, int]:

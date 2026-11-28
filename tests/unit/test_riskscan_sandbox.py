@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +27,21 @@ from optimus.services.detection import riskscan_sandbox as sandbox
 from optimus.services.detection.riskscan_sandbox import ScanLimits, scan_sandboxed
 
 LOOKALIKE = "https://perplexity-claim.com/pro"
+
+
+#: Names that must not reach the child: ones a host could give a secret, and
+#: a loader switch. Its environment is built from an allowlist, so this list
+#: does not have to be complete.
+_NOT_FOR_THE_CHILD = (
+    "OPTIMUS_DISCORD_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "DATABASE_URL",
+    "REDIS_URL",
+    "SENTRY_DSN",
+    "PLATFORM_API_TOKEN",
+    "LC_SECRET_FORWARDED_OVER_SSH",
+    "LD_PRELOAD",
+)
 
 
 def _qr_png(payload: str, *, scale: int = 8) -> bytes:
@@ -91,6 +107,19 @@ def test_wall_timeout_kills_the_child_and_returns_none() -> None:
     assert _delta(before) == {"timeout": 1.0}
 
 
+def test_kill_group_ends_the_child_and_closes_the_pipe_to_it() -> None:
+    """After a timeout ``communicate`` has not closed the child's stdin."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdin is not None
+    sandbox._kill_group(proc)
+    assert proc.returncode == -signal.SIGKILL
+    assert proc.stdin.closed
+
+
 @pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="needs /proc (Linux)")
 def test_memory_limit_too_small_to_start_is_a_failed_scan() -> None:
     before = _child_outcomes()
@@ -137,20 +166,24 @@ def test_scan_that_outgrows_the_memory_limit_is_a_failed_scan(
     ]
 
 
-def test_child_environment_has_no_settings_or_cloud_credentials(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPTIMUS_DISCORD_TOKEN", "should-not-leak")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "should-not-leak")
+def test_child_sees_only_the_allowed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real child, asked for the names in its environment."""
+    for name in _NOT_FOR_THE_CHILD:
+        monkeypatch.setenv(name, "should-not-leak")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
     probe = (
         "import json, os, sys; json.dump({'findings': {'risk_level': 'low', 'risk_score': 0,"
-        " 'signals': sorted(k for k in os.environ if k.startswith(('OPTIMUS_', 'AWS_')))}},"
-        " sys.stdout)"
+        " 'signals': sorted(os.environ)}}, sys.stdout)"
     )
     _fake_child(monkeypatch, probe)
     findings = scan_sandboxed(b"x")
     assert findings is not None
-    assert findings.signals == []
+    seen = set(findings.signals)
+    assert not seen & set(_NOT_FOR_THE_CHILD)
+    assert "LC_ALL" in seen
+    added = {*sandbox._CHILD_ENV_OVERRIDES, "TMPDIR", "PYTHONPATH"}
+    # Anything else the OS put there itself (macOS adds ``__CF_...``).
+    assert not {k for k in seen - added - sandbox._INHERITED_ENV if not k.startswith("__")}
 
 
 # --- what the child leaves behind ---------------------------------------------
@@ -394,19 +427,43 @@ def test_implausible_ocr_report_is_not_recorded(report: object) -> None:
 # --- child environment and limits ---------------------------------------------
 
 
-def test_child_env_drops_settings_and_pins_threads(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPTIMUS_DISCORD_TOKEN", "should-not-leak")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "should-not-leak")
-    monkeypatch.setenv("TESSDATA_PREFIX", "/usr/share/tessdata")
-    monkeypatch.setenv("PYTHONPATH", "/somewhere/else")
+def test_child_env_is_an_allowlist_and_pins_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The exact set: dropping a name from the allowlist has to be deliberate."""
+    inherited = {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "TESSDATA_PREFIX",
+        "LD_LIBRARY_PATH",
+        "VIRTUAL_ENV",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONUNBUFFERED",
+        "LC_ALL",
+        "LC_COLLATE",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+    }
+    assert inherited == sandbox._INHERITED_ENV
+    for name in os.environ:
+        monkeypatch.delenv(name)
+    for name in (*inherited, *_NOT_FOR_THE_CHILD):
+        monkeypatch.setenv(name, f"value-of-{name}")
     env = sandbox._child_env("/scratch/scan")
-    assert not [k for k in env if k.startswith(("OPTIMUS_", "AWS_"))]
-    assert env["TESSDATA_PREFIX"] == "/usr/share/tessdata"
+    assert set(env) == inherited | {*sandbox._CHILD_ENV_OVERRIDES, "TMPDIR"}
+    root = str(Path(optimus.__file__).resolve().parents[1])
+    for name in inherited - {"PYTHONPATH"}:
+        assert env[name] == f"value-of-{name}"
+    assert env["PYTHONPATH"] == f"{root}{os.pathsep}value-of-PYTHONPATH"
     assert env["TMPDIR"] == "/scratch/scan"
     assert env["OMP_THREAD_LIMIT"] == "1"
     assert env["MALLOC_ARENA_MAX"] == "2"
-    root = str(Path(optimus.__file__).resolve().parents[1])
-    assert env["PYTHONPATH"] == f"{root}{os.pathsep}/somewhere/else"
 
 
 def test_child_env_sets_pythonpath_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
