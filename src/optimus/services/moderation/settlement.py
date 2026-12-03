@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from optimus.contracts.events import Action, Verdict, VerdictEvent
 from optimus.core.logging import get_logger
-from optimus.services.moderation.policy import Decision
+from optimus.services.moderation.policy import Decision, own_list_match
 from optimus.shared.failures import FailureKind
 from optimus.shared.outcomes import ActionResult, Step
 
@@ -49,9 +49,12 @@ def fully_handled(
 
 
 def flagged(event: VerdictEvent, queue_threshold: float) -> bool:
-    """Whether this image would ask a moderator: a member report, or a scam or
-    suspicious verdict at or above the server's ``mod_queue_threshold``."""
+    """Whether this image would ask a moderator: a member report, a scam match
+    against the server's own list, or a scam or suspicious verdict at or above
+    the server's ``mod_queue_threshold``."""
     if event.reported_by is not None:
+        return True
+    if event.verdict is Verdict.SCAM and own_list_match(event):
         return True
     suspect = event.verdict in (Verdict.SCAM, Verdict.AMBIGUOUS)
     return suspect and event.confidence >= queue_threshold

@@ -217,8 +217,8 @@ class KnownImage:
     """What this server's lists already say about an image ``/scamhash add`` got.
 
     ``entry`` is the blocklist entry that already covers the image: the same
-    image (``exact``), or one the scanner would already flag with confidence
-    (a re-saved, resized or re-compressed copy).
+    image (``exact``), or a copy close enough that the scanner acts on it by
+    itself (at or above the auto-action threshold).
     """
 
     entry: GuildHash | None = None

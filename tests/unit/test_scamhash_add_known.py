@@ -5,8 +5,10 @@ image), but the reply said "Blocked" either way and wrote a fresh audit row,
 so it looked like a new save. A re-saved, resized or re-compressed copy got a
 new id and *was* stored again, although the scanner already caught it with the
 existing entry. Both now answer "already in the list" / "already caught by",
-store nothing and audit nothing. Whitelist entries covering the image are
-lifted first, and the reply names them.
+store nothing and audit nothing. A copy the scanner only queues for review
+(below the auto-action threshold) is stored, so the next upload is exact.
+Whitelist entries covering the image are lifted first, and the reply names
+them.
 
 The ``DbDeps.known_image`` tests run the real matcher on real SQLite; the
 handler tests use the in-memory fakes.
@@ -99,16 +101,32 @@ async def test_the_same_image_is_already_listed(session: AsyncSession) -> None:
 
 async def test_a_slightly_different_copy_is_already_caught(session: AsyncSession) -> None:
     await _list_base(session)
+    # A re-saved copy: one bit off in two hashes, well above the auto-action bar.
     copy = _hashes(
-        _flip(_LISTED.phash, 3),
-        _flip(_LISTED.dhash, 3, seed=8),
-        _flip(_LISTED.whash, 2, seed=9),
-        _flip(_LISTED.ahash, 2, seed=10),
+        _flip(_LISTED.phash, 1),
+        _flip(_LISTED.dhash, 1, seed=8),
+        _LISTED.whash,
+        _LISTED.ahash,
     )
     assert f"{copy.phash:016x}" != f"{BASE:016x}"  # a different id: would be a second row
     known = await _deps(session).known_image(GUILD, copy)
     assert known.entry is not None and known.entry.hash_id == f"{BASE:016x}"
     assert not known.exact
+
+
+async def test_a_copy_the_scanner_only_queues_is_stored(session: AsyncSession) -> None:
+    # An edited copy: inside the match threshold, so the scanner calls it a
+    # scam, but far below the auto-action bar (confidence about 0.36), so it
+    # would only ask a moderator. Storing it makes the next upload exact.
+    await _list_base(session)
+    copy = _hashes(
+        _flip(_LISTED.phash, 7),
+        _flip(_LISTED.dhash, 7, seed=8),
+        _flip(_LISTED.whash, 7, seed=9),
+        _flip(_LISTED.ahash, 7, seed=10),
+    )
+    known = await _deps(session).known_image(GUILD, copy)
+    assert known.entry is None
 
 
 async def test_a_different_image_is_new(session: AsyncSession) -> None:
