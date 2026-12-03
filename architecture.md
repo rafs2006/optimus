@@ -231,6 +231,23 @@ tracking is in memory (resets on restart), bounded by `SPREAD_TRACK_LIMIT`
 (4096). The rule is on by default for every server and set per deployment; there
 is no per-server `/config` switch.
 
+Since [#85](https://github.com/rafs2006/optimus/pull/85), a `SCAM` match on the
+server's own list always reaches a moderator. The verdict and the confidence use
+different scales over the same distance score: a hash at the sensitivity's match
+threshold scores only about 0.25–0.33 (`1 - score / ambiguous_ceiling`), so the
+outer part of the scam range fell under the default 0.5 `mod_queue_threshold`
+and was dropped as `below_queue_threshold` with no card, delete or ban. The
+policy (`decide_event()` and `own_list_match()` now live in `policy.py`, which
+owns how far each match source is trusted) queues such a match as
+`queued_for_review` whatever its confidence, so it gets a card and the spread
+rule can act on it; settlement's `flagged` counts it the same way. Ambiguous
+matches, global matches, member reports and risk-scan findings keep the queue
+bar, so zero trust on the shared list is unchanged. `/scamhash add` reports an
+image as "already caught" only when the scanner would act on the copy by itself
+(`SCAM` at or above the auto-action threshold); a weaker copy is stored so the
+next upload is an exact match. The confidence scale itself is unchanged, so no
+server's thresholds change meaning.
+
 Since [#69](https://github.com/rafs2006/optimus/pull/69), the whitelist is
 visible and correctable through `/scamhash whitelist` and
 `/scamhash unwhitelist`, and a scam call (Confirm scam, Review as scam,
@@ -415,3 +432,5 @@ the plan is versioned with the code.
 <!-- decision:rafs2006/optimus#83 --> Applied: the structure gate's file-size ceilings extend from `src/optimus` to every hand-written `*.py` file git knows about (tests, scripts, benchmarks; applied migrations exempt), and oversized files are split by domain rather than by packing lines or arbitrary cuts - from #83.
 
 <!-- decision:rafs2006/optimus#84 --> Applied: the OCR/QR risk scan runs in a short-lived, resource-limited child process per unmatched image with an allowlisted environment and at most two concurrent scans per worker, so the service process never parses untrusted images with OpenCV itself; this bounds resources and is not an isolation boundary - from #84.
+
+<!-- decision:rafs2006/optimus#85 --> Applied: a `SCAM` match on the server's own blocklist is never dropped below `mod_queue_threshold` but always queued for review (other match sources keep the bar), and `/scamhash add` treats a copy as already caught only when the scanner would auto-act on it - from #85.
