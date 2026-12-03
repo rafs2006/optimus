@@ -318,11 +318,10 @@ class DbDeps:
             )
 
     async def known_image(self, guild_id: int, hashes: AttachmentHashes) -> KnownImage:
-        # The scanner's own test, against this server's blocklist only: the
-        # same image, or a copy the scanner would already flag with
-        # confidence (a SCAM verdict -- an ambiguous match still goes to
-        # review, so storing the copy is useful there). The whitelist is
-        # not consulted: /scamhash add lifts it before asking.
+        # The scanner's own test on this server's blocklist: the same image, or
+        # a copy it acts on by itself (SCAM at or above the auto-action bar). A
+        # weaker match only gets a card, so the copy is stored and the next
+        # upload is exact. /scamhash add lifts the whitelist before asking.
         from optimus.contracts.events import Verdict
         from optimus.services.detection.index import HashIndex, KnownHash, _mirror_dict
         from optimus.services.detection.matcher import match
@@ -367,7 +366,8 @@ class DbDeps:
             whitelist=[],
             sensitivity=sensitivity,
         )
-        if outcome.verdict is Verdict.SCAM and outcome.matched_hash_id in rows:
+        acts = outcome.confidence >= self._settings.mod_auto_act_threshold
+        if outcome.verdict is Verdict.SCAM and acts and outcome.matched_hash_id in rows:
             return KnownImage(entry=rows[outcome.matched_hash_id])
         return KnownImage()
 

@@ -25,9 +25,8 @@ from optimus.services.moderation.boundaries import BoundaryRefusal, TargetContex
 from optimus.services.moderation.policy import (
     QUEUED_FOR_REVIEW,
     Decision,
-    PolicyInput,
     PolicyOutcome,
-    decide,
+    decide_event,
 )
 from optimus.services.moderation.priority import (
     PriorityDispatcher,
@@ -317,16 +316,12 @@ class ModerationCoordinator:
         followup = await self._remove_followup(event, cfg)
         if followup is not None:
             return followup
-        outcome = decide(
-            PolicyInput(
-                verdict=event.verdict,
-                confidence=event.confidence,
-                configured_action=cfg.configured_action,
-                mod_queue_threshold=cfg.mod_queue_threshold,
-                auto_act_threshold=cfg.auto_act_threshold,
-                safe_mode=cfg.safe_mode,
-                global_match=event.matched_source == "global",
-            )
+        outcome = decide_event(
+            event,
+            configured_action=cfg.configured_action,
+            mod_queue_threshold=cfg.mod_queue_threshold,
+            auto_act_threshold=cfg.auto_act_threshold,
+            safe_mode=cfg.safe_mode,
         )
         spread = await self._spread_channels(event, cfg, outcome)
         if spread:

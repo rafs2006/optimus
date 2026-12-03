@@ -8,7 +8,8 @@ unit-testable.
 Two independent confidence thresholds are honoured:
 
 * ``mod_queue_threshold`` -- at/above this, a detection is surfaced to human
-  moderators (``Decision.MOD_QUEUE``).
+  moderators (``Decision.MOD_QUEUE``). A SCAM match against the server's own
+  blocklist is surfaced even below it.
 * ``auto_act_threshold`` -- at/above this, the guild's configured action is
   applied automatically (``Decision.AUTO_ACT``).
 
@@ -21,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from optimus.contracts.events import Action, Verdict
+from optimus.contracts.events import Action, Verdict, VerdictEvent
 
 
 class Decision(StrEnum):
@@ -49,6 +50,10 @@ class PolicyInput:
     #: communities, so they are never trusted to auto-act — they only surface
     #: a review card; a local moderator's Confirm makes them enforceable.
     global_match: bool = False
+    #: True for a hash match against this server's own blocklist (not a
+    #: member report or a risk scan). A SCAM verdict on it always reaches a
+    #: moderator, whatever its confidence: see :func:`decide`.
+    own_list_match: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +82,13 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
     if not _decidable(inp.verdict):
         return PolicyOutcome(Decision.NONE, Action.NONE, f"verdict_{inp.verdict.value}")
 
-    if inp.confidence < inp.mod_queue_threshold:
+    # Confidence falls from 1.0 at distance 0 to 0 at the edge of the
+    # ambiguous band, so a hash inside the match threshold can score as low
+    # as ~0.25. A SCAM match against this server's own list is never
+    # dropped: it gets a card, and the spread rule can act on it (an edited
+    # copy of a listed scam).
+    own_scam = inp.own_list_match and inp.verdict is Verdict.SCAM
+    if inp.confidence < inp.mod_queue_threshold and not own_scam:
         return PolicyOutcome(Decision.NONE, Action.NONE, "below_queue_threshold")
 
     # Zero trust across communities: a hash promoted by *other* servers'
@@ -99,3 +110,35 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
         return PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "policy_report_only")
 
     return PolicyOutcome(Decision.AUTO_ACT, inp.configured_action, "auto_act")
+
+
+def own_list_match(event: VerdictEvent) -> bool:
+    """Whether this is a hash match against the server's own blocklist."""
+    return (
+        event.reported_by is None
+        and event.matched_source == "guild"
+        and bool(event.matched_hash_id)
+    )
+
+
+def decide_event(
+    event: VerdictEvent,
+    *,
+    configured_action: Action,
+    mod_queue_threshold: float,
+    auto_act_threshold: float,
+    safe_mode: bool,
+) -> PolicyOutcome:
+    """:func:`decide` for one verdict: its match source sets how far it is trusted."""
+    return decide(
+        PolicyInput(
+            verdict=event.verdict,
+            confidence=event.confidence,
+            configured_action=configured_action,
+            mod_queue_threshold=mod_queue_threshold,
+            auto_act_threshold=auto_act_threshold,
+            safe_mode=safe_mode,
+            global_match=event.matched_source == "global",
+            own_list_match=own_list_match(event),
+        )
+    )

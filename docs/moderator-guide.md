@@ -167,7 +167,7 @@ Notes on cards:
     account is gone, so there is nothing left to decide. Under other
     policies the uploader is still in the server, so those keep a card;
   - anything below your `mod_queue_threshold` is left alone, as it would
-    not have reached you either. Posts that arrive at the same moment are
+    not have reached you either (a match on your own list always would). Posts that arrive at the same moment are
     handled one after another, so they join that one card instead of
     getting their own. The ban itself always rests on this server's own
     list;
@@ -319,7 +319,7 @@ rest need **Manage Server**:
 | Command | What it does |
 | --- | --- |
 | `/setup [mod_role] [channel]` | Create (or link) the private review channel. |
-| `/scamhash add [image] [message] [url]` | Block scam images without acting on anyone: an upload, every image on a message (`message:` link, or a bare ID in the message's own channel), and/or one Discord image link (`url:`, right-click the image → Copy Link). Up to 10 per command; future reposts are caught. An image the list already has, or a copy Optimus already catches, is not added again: the reply names the entry that covers it. Whitelist entries that cover the image are removed first (the whitelist wins over the blocklist), and the reply names them. |
+| `/scamhash add [image] [message] [url]` | Block scam images without acting on anyone: an upload, every image on a message (`message:` link, or a bare ID in the message's own channel), and/or one Discord image link (`url:`, right-click the image → Copy Link). Up to 10 per command; future reposts are caught. An image the list already has, or a copy close enough that Optimus acts on it by itself, is not added again: the reply names the entry that covers it. A more edited copy, which would only get a review card, is added, so the next repost is an exact match. Whitelist entries that cover the image are removed first (the whitelist wins over the blocklist), and the reply names them. |
 | `/scamhash remove <hash_id>` | Unblock by hash id (from `/scamhash list`). |
 | `/scamhash list` | Show the 10 newest blocked hashes: id, how it was added (Confirm scam, Review as scam, campaign cleanup, `/scamhash add`, import), by whom ("Optimus" for its own campaign cleanup) and when. `/scamhash export` has all of them. |
 | `/scamhash whitelist [page] [by] [since]` | Show the images this server exempts from detection, 10 per page, newest first: entry number, the button and detection that created it, by whom and when, and the blocked hashes it overrides. `by:` and `since:` (`30m`, `2h`, `3d`, `1w`) narrow the list. |
@@ -432,7 +432,7 @@ community can ever cause action on your server**:
 | --- | --- | --- | --- |
 | `sensitivity` | `strict` / `balanced` / `permissive` | `balanced` | How close an image must be to a blocked hash to count as a match. `strict` catches more variants at a slightly higher false-positive risk. |
 | `action_policy` | `report_only` / `delete` / `delete_timeout` / `delete_ban` | `report_only` | What happens automatically on a confident match. `report_only` never touches messages. |
-| `mod_queue_threshold` | `0.0`–the deployment's auto-action threshold (`0.85` by default) | `0.5` | Minimum confidence for a detection to be posted for review; anything below is ignored. It cannot be set above the confidence at which automatic action starts — `/config set` refuses and names the limit. |
+| `mod_queue_threshold` | `0.0`–the deployment's auto-action threshold (`0.85` by default) | `0.5` | Minimum confidence for a detection to be posted for review; anything below is ignored, except a match against this server's own blocklist, which always gets a card. It cannot be set above the confidence at which automatic action starts — `/config set` refuses and names the limit. |
 | `retention_days` | `1`–`365` | `30` | How long detection records are kept. |
 | `ban_purge_hours` | `0`–`168` | `24` | How much of a banned user's message history is purged (Discord caps at 7 days; `0` disables). |
 | `locale` | `en` / `sr` | `en` | Language for the bot's replies. |

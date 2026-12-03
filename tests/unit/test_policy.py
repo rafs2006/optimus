@@ -120,3 +120,15 @@ def test_global_match_below_queue_threshold_stays_silent() -> None:
     out = decide(_inp(confidence=0.4, global_match=True))
     assert out.decision is Decision.NONE
     assert out.action is Action.NONE
+
+
+def test_own_list_scam_below_queue_threshold_still_reaches_a_moderator() -> None:
+    # An edited copy of a listed scam: inside the match threshold, so the
+    # verdict is SCAM, but its confidence (0.33) is under the queue bar.
+    out = decide(_inp(confidence=0.33, own_list_match=True))
+    assert out == PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "queued_for_review")
+
+
+def test_own_list_ambiguous_below_queue_threshold_stays_silent() -> None:
+    out = decide(_inp(verdict=Verdict.AMBIGUOUS, confidence=0.2, own_list_match=True))
+    assert out.decision is Decision.NONE

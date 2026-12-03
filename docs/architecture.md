@@ -304,7 +304,9 @@ runs a fixed sequence: **config → policy → boundaries → execute → audit 
 
 1. **Policy** ([`policy.py`](../src/optimus/services/moderation/policy.py)) is a
    pure function of (verdict, confidence, guild config). Two thresholds gate it:
-   below `mod_queue_threshold` → `NONE`; at/above it but not clearing
+   below `mod_queue_threshold` → `NONE`, except a `SCAM` match on the guild's
+   own list (confidence falls to ~0.25–0.33 at the match threshold, so the
+   bar would drop real matches), which is queued; at/above it but not clearing
    `auto_act_threshold` (or merely `AMBIGUOUS`) → `MOD_QUEUE` (report only);
    `SCAM` clearing `auto_act_threshold` → `AUTO_ACT` with the guild's configured
    action. If **safe mode** is on, an otherwise-auto action is downgraded to
