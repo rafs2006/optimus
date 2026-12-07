@@ -9,12 +9,17 @@ images at low concurrency); the real baseline sweep lives in
 
 from __future__ import annotations
 
+import asyncio
 import json
 
+import pytest
 from benchmarks.corpus import build_corpus
 from benchmarks.load.__main__ import main
 from benchmarks.load.report import build_json, render_report
 from benchmarks.load.runner import build_events, run_load
+
+from optimus.contracts.events import ImageFetchedEvent
+from optimus.services.detection.worker import DetectionWorker
 
 
 def _tiny_corpus():
@@ -48,19 +53,33 @@ async def test_run_load_reports_well_formed_metrics() -> None:
     assert result.latencies_ok
 
 
-async def test_concurrency_overlaps_work() -> None:
-    # With a per-image decode subprocess dominating latency, running images
-    # concurrently must not take longer in wall time than serial — overlap is the
-    # whole point of the harness. Compare total wall time at c=1 vs c=3.
+async def test_concurrency_overlaps_work(monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = _tiny_corpus()
-    serial = await run_load(corpus, concurrency=1, images=6)
-    parallel = await run_load(corpus, concurrency=3, images=6)
-    assert parallel.wall_seconds <= serial.wall_seconds
+    images = 6
+    active = peak = 0
+    seen: set[str] = set()
+
+    async def observe_handle(_worker: DetectionWorker, event: ImageFetchedEvent) -> None:
+        nonlocal active, peak
+        assert event.idempotency_key not in seen
+        seen.add(event.idempotency_key)
+        active += 1
+        peak = max(peak, active)
+        # Yield one event-loop turn so overlap does not depend on decode speed or CPU count.
+        await asyncio.sleep(0)
+        active -= 1
+
+    monkeypatch.setattr(DetectionWorker, "handle", observe_handle)
+    for concurrency in (1, 3):
+        peak = 0
+        seen.clear()
+        await run_load(corpus, concurrency=concurrency, images=images)
+        assert seen == {f"load-{i}" for i in range(images)}
+        assert peak == concurrency
+        assert active == 0
 
 
 def test_render_and_json_round_trip() -> None:
-    import asyncio
-
     corpus = _tiny_corpus()
     results = [asyncio.run(run_load(corpus, concurrency=c, images=4)) for c in (1, 2)]
     report = render_report(results, corpus_images=6)
