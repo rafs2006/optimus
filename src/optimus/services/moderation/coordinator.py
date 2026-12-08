@@ -18,15 +18,17 @@ from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter
 
-from optimus.contracts.events import Action, OcrFindings, Verdict, VerdictEvent
+from optimus.contracts.events import Action, OcrFindings, VerdictEvent
 from optimus.core.logging import get_logger
 from optimus.services.moderation.actions import ActionExecutor, ActionRequest
 from optimus.services.moderation.boundaries import BoundaryRefusal, TargetContext, check_target
 from optimus.services.moderation.policy import (
     QUEUED_FOR_REVIEW,
+    SUSPECT_VERDICTS,
     Decision,
     PolicyOutcome,
     decide_event,
+    own_list_match,
 )
 from optimus.services.moderation.priority import (
     PriorityDispatcher,
@@ -396,20 +398,18 @@ class ModerationCoordinator:
         """Channels one near match was spread across, once that triggers action.
 
         Returns 0 unless the rule fires. Counts only what would otherwise ask a
-        moderator about this server's own list: a near match, not a global
-        match, a member report or a risk scan. Channels are counted per matched
-        blocklist entry, so it takes the same scam pasted around (#1561), not
-        assorted lookalikes. Never fires in safe mode or under a report-only
-        policy, and the privilege boundaries still apply to the action, so a
-        moderator posting in many channels is not banned.
+        moderator about this server's own list: a near or AMBIGUOUS match, not
+        a global match, a member report or a risk scan alone. Channels count
+        per matched blocklist entry, so it takes the same scam pasted around
+        (#1561), not assorted lookalikes. Never fires in safe mode or under a
+        report-only policy, and the privilege boundaries still apply to the
+        action, so a moderator posting in many channels is not banned.
         """
         if cfg.spread_channels <= 0 or outcome.reason != QUEUED_FOR_REVIEW:
             return 0
-        if event.verdict is not Verdict.SCAM or event.confirmed_by is not None:
+        if event.verdict not in SUSPECT_VERDICTS or event.confirmed_by is not None:
             return 0
-        if event.reported_by is not None or event.matched_source != "guild":
-            return 0
-        if not event.matched_hash_id or cfg.safe_mode:
+        if not own_list_match(event) or not event.matched_hash_id or cfg.safe_mode:
             return 0
         if cfg.configured_action in (Action.NONE, Action.REPORT_ONLY):
             return 0

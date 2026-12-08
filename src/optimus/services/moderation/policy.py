@@ -8,8 +8,8 @@ unit-testable.
 Two independent confidence thresholds are honoured:
 
 * ``mod_queue_threshold`` -- at/above this, a detection is surfaced to human
-  moderators (``Decision.MOD_QUEUE``). A SCAM match against the server's own
-  blocklist is surfaced even below it.
+  moderators (``Decision.MOD_QUEUE``). A match against the server's own
+  blocklist (SCAM or AMBIGUOUS) is surfaced even below it.
 * ``auto_act_threshold`` -- at/above this, the guild's configured action is
   applied automatically (``Decision.AUTO_ACT``).
 
@@ -70,8 +70,12 @@ class PolicyOutcome:
 QUEUED_FOR_REVIEW = "queued_for_review"
 
 
+#: Verdicts the policy can queue or act on; the rest are dropped.
+SUSPECT_VERDICTS = (Verdict.SCAM, Verdict.AMBIGUOUS)
+
+
 def _decidable(verdict: Verdict) -> bool:
-    return verdict in (Verdict.SCAM, Verdict.AMBIGUOUS)
+    return verdict in SUSPECT_VERDICTS
 
 
 def decide(inp: PolicyInput) -> PolicyOutcome:
@@ -84,11 +88,11 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
 
     # Confidence falls from 1.0 at distance 0 to 0 at the edge of the
     # ambiguous band, so a hash inside the match threshold can score as low
-    # as ~0.25. A SCAM match against this server's own list is never
-    # dropped: it gets a card, and the spread rule can act on it (an edited
-    # copy of a listed scam).
-    own_scam = inp.own_list_match and inp.verdict is Verdict.SCAM
-    if inp.confidence < inp.mod_queue_threshold and not own_scam:
+    # as ~0.25 and an AMBIGUOUS one never reaches ~0.33. A match against
+    # this server's own list is never dropped, SCAM or AMBIGUOUS: it gets a
+    # card, and the spread rule can act on it (an edited copy of a listed
+    # scam). AMBIGUOUS never auto-acts on its own (see ``auto`` below).
+    if inp.confidence < inp.mod_queue_threshold and not inp.own_list_match:
         return PolicyOutcome(Decision.NONE, Action.NONE, "below_queue_threshold")
 
     # Zero trust across communities: a hash promoted by *other* servers'

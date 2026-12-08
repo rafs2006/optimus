@@ -9,8 +9,9 @@ dropped with no card, no delete and no ban. ``/scamhash add`` then refused
 the copy as "already caught", so moderators could not fix it either.
 
 Now a SCAM match on the server's own list is never dropped: it gets a card,
-and the spread rule acts on it like any other near match. A weak (ambiguous)
-match, a global match and a risk-scan finding keep the queue bar.
+and the spread rule acts on it like any other near match. A global match and
+a risk-scan finding keep the queue bar. (An AMBIGUOUS own-list match gets a
+card too since the follow-up: ``test_own_list_maybe_match.py``.)
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ async def test_the_same_copy_in_three_channels_is_banned() -> None:
 async def test_weak_global_and_risk_scan_findings_keep_the_queue_bar() -> None:
     h = _h(spread_channels=0)
     for event in (
-        _event(message_id=10, confidence=0.2, verdict=Verdict.AMBIGUOUS),
+        _event(message_id=10, confidence=0.2, verdict=Verdict.AMBIGUOUS, matched_source="global"),
         _event(message_id=11, confidence=LOW, matched_source="global"),
         _event(message_id=12, confidence=LOW, matched_source=None, matched_hash_id=None),
     ):

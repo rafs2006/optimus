@@ -49,14 +49,14 @@ def fully_handled(
 
 
 def flagged(event: VerdictEvent, queue_threshold: float) -> bool:
-    """Whether this image would ask a moderator: a member report, a scam match
-    against the server's own list, or a scam or suspicious verdict at or above
-    the server's ``mod_queue_threshold``."""
+    """Whether this image would ask a moderator: a member report, a scam or
+    suspicious match against the server's own list, or a scam or suspicious
+    verdict at or above the server's ``mod_queue_threshold``."""
     if event.reported_by is not None:
         return True
-    if event.verdict is Verdict.SCAM and own_list_match(event):
-        return True
     suspect = event.verdict in (Verdict.SCAM, Verdict.AMBIGUOUS)
+    if suspect and own_list_match(event):
+        return True
     return suspect and event.confidence >= queue_threshold
 
 

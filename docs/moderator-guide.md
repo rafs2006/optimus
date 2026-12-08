@@ -110,9 +110,11 @@ Notes on cards:
 
   **Near matches spread across channels.** A near match below
   `auto_act_threshold` on this server's own list normally waits for a
-  moderator. When one uploader posts a near match of the same blocklist entry
-  in 3 different channels within 10 minutes (the defaults), the bot applies your `action_policy` to them as if the
-  match were strong: it bans once, sweeps the campaign and closes the earlier
+  moderator. This includes a weak ("ambiguous") match: an image that is only
+  similar to a blocklist entry. When one uploader posts a near match of the
+  same blocklist entry in 2 different channels within 10 minutes (the
+  defaults), the bot applies your `action_policy` to them as if the match
+  were strong: it bans once, sweeps the campaign and closes the earlier
   cards, the same as **Confirm scam**. The card keeps the real match score and
   says `near match posted in N channels within M min`. Global matches, member
   reports and risk-scan cards never count; a channel where a moderator pressed
@@ -224,9 +226,10 @@ A review card is built to be judged in a few seconds without leaving the
 channel. Read it in this order and stop as soon as you have an answer.
 
 1. **The image**, shown on the card itself. Most decisions end here.
-2. **OCR/QR risk scan** — present only when the image did *not* match a known
-   hash. This is the bot saying "I have never seen this, but the text or QR code
-   in it looks like phishing", with the signals it found. Treat it as a prompt
+2. **OCR/QR risk scan** — present only when the hash match alone was not
+   enough to send you a card: the image did *not* match a known hash, or the
+   match was weak. This is the bot saying "I do not know this image well, but
+   the text or QR code in it looks like phishing", with the signals it found. Treat it as a prompt
    to look, not as a verdict. Common words ("team", "support", "free") next
    to a link are not enough on their own, and links to the official AI sites
    or discord.com don't count against an image, so ordinary screenshots stay

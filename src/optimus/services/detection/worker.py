@@ -56,7 +56,7 @@ PAYLOAD_REJECTED = Counter(
 )
 RISK_ESCALATED = Counter(
     "optimus_detection_risk_escalated_total",
-    "Hash-clean images escalated to the mod queue by the OCR/QR risk scan.",
+    "Images the OCR/QR risk scan escalated to the mod queue (hash-clean or below the queue bar).",
     ["risk"],
 )
 
@@ -67,6 +67,10 @@ RISK_ESCALATED = Counter(
 #: are cores only pushes every one of them towards its wall-clock limit.
 #: Decode and hashing are not held back by this.
 RISK_SCAN_MAX_CONCURRENT = 2
+
+#: Queue bar assumed when no per-guild lookup is wired (tests, legacy wiring);
+#: matches the ``OPTIMUS_MOD_QUEUE_THRESHOLD`` default.
+DEFAULT_QUEUE_THRESHOLD = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +89,8 @@ SensitivityFn = Callable[[int], Awaitable[Sensitivity]]
 #: Per-guild ``optin_global_db`` lookup: only opted-in guilds are matched
 #: against the shared global hash set.
 GlobalOptinFn = Callable[[int], Awaitable[bool]]
+#: Per-guild ``mod_queue_threshold`` lookup: a match below it gets the risk scan.
+QueueThresholdFn = Callable[[int], Awaitable[float]]
 IdempotencyAcquire = Callable[[str], Awaitable[bool]]
 
 
@@ -109,6 +115,7 @@ class DetectionWorker:
         limits: DecodeLimits | None = None,
         risk_scan: Callable[[bytes], OcrFindings | None] | None = None,
         risk_scan_max_concurrent: int = RISK_SCAN_MAX_CONCURRENT,
+        queue_threshold: QueueThresholdFn | None = None,
     ) -> None:
         self._guild_index = guild_index
         self._global_index = global_index
@@ -122,6 +129,7 @@ class DetectionWorker:
         self._limits = limits
         self._risk_scan = risk_scan
         self._risk_scan_gate = asyncio.Semaphore(risk_scan_max_concurrent)
+        self._queue_threshold = queue_threshold
 
     async def handle(self, event: ImageFetchedEvent) -> DetectionResult | None:
         """Process one fetched image; return a verdict, or ``None`` if a duplicate."""
@@ -159,27 +167,21 @@ class DetectionWorker:
             frames, guild_idx, global_idx, whitelist, sensitivity
         )
 
-        # Second lane: images the hash index has never seen. OCR/QR risk-scan
-        # them, and escalate high/critical findings to AMBIGUOUS -- which the
-        # policy routes to the mod queue and never auto-acts on. Runs before
-        # the swarm correlator so a cross-guild wave of the same OCR-flagged
-        # image is correlated exactly like a hash-flagged one. Whitelisted
-        # images and hash matches skip the (expensive) scan entirely.
+        # Second lane: OCR/QR risk-scan every image the hash check alone would
+        # not bring to a moderator -- no match, or a match below this server's
+        # queue bar (an AMBIGUOUS lookalike, a weak SCAM match). A match at or
+        # above the bar already gets a card, so it skips the expensive scan,
+        # as do whitelisted images. See :func:`merge_risk` for how a finding
+        # combines with the match. Runs before the swarm correlator so a
+        # cross-guild wave of the same OCR-flagged image is correlated
+        # exactly like a hash-flagged one.
         ocr: OcrFindings | None = None
-        if (
-            self._risk_scan is not None
-            and not outcome.whitelisted
-            and outcome.verdict in (Verdict.CLEAN, Verdict.NON_DECISION)
-        ):
+        if self._risk_scan is not None and await self._needs_risk_scan(event, outcome):
             async with self._risk_scan_gate:
                 findings = await asyncio.to_thread(self._risk_scan, data)
             if findings is not None and findings.risk_level in ("high", "critical"):
                 ocr = findings
-                outcome = MatchOutcome(
-                    verdict=Verdict.AMBIGUOUS,
-                    confidence=0.9 if findings.risk_level == "critical" else 0.75,
-                    distances=outcome.distances,
-                )
+                outcome = merge_risk(outcome, findings)
                 RISK_ESCALATED.labels(risk=findings.risk_level).inc()
                 _log.info(
                     "detection_risk_escalated",
@@ -219,6 +221,17 @@ class DetectionWorker:
         verdict_event = self._verdict(event, outcome, hashes=primary, ocr=ocr)
         VERDICTS_EMITTED.labels(verdict=verdict_event.verdict.value).inc()
         return DetectionResult(verdict=verdict_event, swarm_alert=swarm_alert)
+
+    async def _needs_risk_scan(self, event: ImageFetchedEvent, outcome: MatchOutcome) -> bool:
+        """Whether the hash outcome alone would leave this image without a card."""
+        if outcome.whitelisted:
+            return False
+        if outcome.verdict in (Verdict.CLEAN, Verdict.NON_DECISION):
+            return True
+        bar = DEFAULT_QUEUE_THRESHOLD
+        if self._queue_threshold is not None:
+            bar = await self._queue_threshold(event.guild_id)
+        return outcome.confidence < bar
 
     def _decode_and_hash(self, data: bytes) -> list[dict[str, int]] | None:
         """Decode image bytes and hash every sampled frame (blocking; off-loop)."""
@@ -302,6 +315,32 @@ class DetectionWorker:
             source_url=event.source_url,
             distances=outcome.distances,
         )
+
+
+def merge_risk(outcome: MatchOutcome, findings: OcrFindings) -> MatchOutcome:
+    """Combine a high/critical risk-scan finding with the hash outcome.
+
+    A SCAM match keeps its verdict and its hash confidence: the finding only
+    adds to the card, so OCR can never lift a match over the auto-act bar.
+    Anything else becomes AMBIGUOUS at 0.75 (high) or 0.9 (critical) --
+    queued, never auto-acted on -- or at an AMBIGUOUS match's own confidence
+    if that is higher, and keeps the matched blocklist entry, so a lookalike
+    of a listed scam still counts for the spread rule. (A CLEAN outcome's
+    1.0 is certainty of *no* match, so it never carries over.)
+    """
+    if outcome.verdict is Verdict.SCAM:
+        return outcome
+    risk = 0.9 if findings.risk_level == "critical" else 0.75
+    if outcome.verdict is Verdict.AMBIGUOUS:
+        risk = max(risk, outcome.confidence)
+    return MatchOutcome(
+        verdict=Verdict.AMBIGUOUS,
+        confidence=risk,
+        matched_hash_id=outcome.matched_hash_id,
+        matched_source=outcome.matched_source,
+        campaign_id=outcome.campaign_id,
+        distances=outcome.distances,
+    )
 
 
 def _non_decision() -> MatchOutcome:

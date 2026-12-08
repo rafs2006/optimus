@@ -70,6 +70,7 @@ from optimus.shared.actors import SYSTEM_ACTOR
 from optimus.shared.outcomes import ActionResult
 from optimus.shared.permissions import PermissionProbe
 from optimus.shared.review import AUTO_ACTION_PREFIX, ReportData
+from optimus.shared.thresholds import queue_threshold
 
 _log = get_logger(__name__)
 
@@ -198,19 +199,7 @@ def build_coordinator(
             return GuildModConfig(
                 guild_id=guild_id,
                 configured_action=action,
-                # Clamped to the auto-act bar: /config set now refuses a higher
-                # value, but a row written before that check -- or one left
-                # above the bar when the deployment lowers
-                # OPTIMUS_MOD_AUTO_ACT_THRESHOLD -- would otherwise make the
-                # policy engine raise on every image in that server.
-                mod_queue_threshold=min(
-                    (
-                        guild.mod_queue_threshold
-                        if guild is not None
-                        else settings.mod_queue_threshold
-                    ),
-                    settings.mod_auto_act_threshold,
-                ),
+                mod_queue_threshold=queue_threshold(guild, settings),
                 auto_act_threshold=settings.mod_auto_act_threshold,
                 safe_mode=guild.safe_mode if guild is not None else False,
                 locale=guild.locale if guild is not None else "en",

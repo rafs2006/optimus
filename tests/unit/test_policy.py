@@ -129,6 +129,12 @@ def test_own_list_scam_below_queue_threshold_still_reaches_a_moderator() -> None
     assert out == PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "queued_for_review")
 
 
-def test_own_list_ambiguous_below_queue_threshold_stays_silent() -> None:
+def test_own_list_ambiguous_below_queue_threshold_is_queued() -> None:
     out = decide(_inp(verdict=Verdict.AMBIGUOUS, confidence=0.2, own_list_match=True))
-    assert out.decision is Decision.NONE
+    assert out.decision is Decision.MOD_QUEUE
+    assert out.action is Action.REPORT_ONLY
+
+
+def test_own_list_ambiguous_never_auto_acts() -> None:
+    out = decide(_inp(verdict=Verdict.AMBIGUOUS, confidence=0.99, own_list_match=True))
+    assert out.decision is Decision.MOD_QUEUE
