@@ -44,6 +44,7 @@ from optimus.services.interactions.logic import (
 from optimus.services.interactions.logic import (
     ImportHash as _ImportHash,
 )
+from optimus.services.interactions.review_reply import review_reply
 from optimus.shared import reasons
 from optimus.shared.actors import SYSTEM_ACTOR
 from optimus.shared.explain import explain_access_report
@@ -1193,41 +1194,15 @@ async def _review_message(ctx: InteractionContext, deps: InteractionDeps) -> Int
     if not added_hash_ids:
         return InteractionResponse("command.reviewmsg_all_failed", {"failed": failed})
 
-    # Report what the moderation pipeline will actually do with the submitted
-    # verdicts, mirroring optimus.services.moderation.policy.decide for a
-    # confirmed verdict (SCAM, confidence 1.0 -- always clears the auto-act
-    # bar): safe mode and a report_only/none policy both mean "report only,
-    # nothing deleted". The old unconditional "actioned <@user>" reply told a
-    # moderator the message was handled even when the configured policy meant
-    # the bot would deliberately do nothing to it.
-    config = await deps.get_config(ctx.guild_id)
-    policy = str(config.get("action_policy") or "report_only")
-    params: dict[str, Any] = {
-        "added": len(added_hash_ids),
-        "failed": failed,
-        "author_id": author_id,
-        "action": policy,
-    }
-    if bool(config.get("safe_mode", False)):
-        return InteractionResponse("command.reviewmsg_result_safe_mode", params)
-    if policy in ("none", "report_only"):
-        return InteractionResponse("command.reviewmsg_result_report_only", params)
-    # Enforcement runs asynchronously, so "submitted" is all this reply can
-    # honestly promise -- unless the bot's own permissions already rule the
-    # action out, which is knowable now and is exactly the case that produced
-    # a cheerful "actioned" reply followed by nothing happening. Saying it here
-    # puts the fix in front of the moderator while they are still looking.
-    blocked = await deps.enforcement_blocked(
-        ctx.guild_id, channel_id, action=policy, locale=ctx.locale
+    key, params = await review_reply(
+        ctx,
+        deps,
+        added=len(added_hash_ids),
+        failed=failed,
+        author_id=author_id,
+        channel_id=channel_id,
     )
-    review_channel = config.get("review_channel")
-    if blocked is not None:
-        params["problem"] = blocked
-        return InteractionResponse("command.reviewmsg_result_blocked", params)
-    if review_channel is None:
-        return InteractionResponse("command.reviewmsg_result_submitted_no_channel", params)
-    params["review_channel"] = review_channel
-    return InteractionResponse("command.reviewmsg_result_submitted", params)
+    return InteractionResponse(key, params)
 
 
 async def _cmd_config(ctx: InteractionContext, deps: InteractionDeps) -> InteractionResponse:

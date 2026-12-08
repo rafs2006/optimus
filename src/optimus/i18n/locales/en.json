@@ -28,7 +28,11 @@
     "boundary_departed": "{action} skipped: the uploader had already left",
     "boundary_unverified": "{action} skipped: could not verify the uploader's roles",
     "spread_channels": "near match posted in {channels} channels within {minutes} min",
-    "match_and_risk": "blocklist match + scam text (OCR critical)"
+    "match_and_risk": "blocklist match + scam text (OCR critical)",
+    "boundary_refused_guild_owner": "{action} refused: the uploader owns this server",
+    "boundary_refused_administrator": "{action} refused: the uploader is an administrator",
+    "boundary_refused_role_hierarchy": "{action} refused: the uploader's top role is at or above Optimus's (moderators and most bots are)",
+    "boundary_refused_self": "{action} refused: the message is Optimus's own"
   },
   "command": {
     "no_permission": "You do not have permission to use this command.",
@@ -165,7 +169,8 @@
     "unwhitelist_missing": "Not found: {entries}.",
     "unwhitelist_done": "Removed {count} whitelist entr(y/ies): {entries}. Optimus flags those images again.{notes}",
     "unwhitelist_preview": "{count} whitelist entr(y/ies){filter}: {entries}.\nNothing is removed yet. Run the same command with `confirm:True` to remove them.",
-    "unwhitelist_preview_more": " +{more} more"
+    "unwhitelist_preview_more": " +{more} more",
+    "reviewmsg_result_bot_author": "Added {added} hash(es) ({failed} failed), so new copies of this image are caught. But <@{author_id}> is a bot or app, so {action} was aimed at it, not at whoever posted the scam (Optimus refuses it if that bot's role is at or above its own). To act on the scammer, run Review as scam on their own post, or ban them by hand."
   },
   "button": {
     "confirmed_scam": "Detection #{detection_id} confirmed as scam: the image hash was blocklisted and the message deleted.",

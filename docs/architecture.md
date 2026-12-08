@@ -348,10 +348,11 @@ runs a fixed sequence: **config → policy → boundaries → execute → audit 
 2. **Boundaries** ([`boundaries.py`](../src/optimus/services/moderation/boundaries.py))
    apply only to punitive auto-actions (timeout/kick/ban): if the target is the
    owner, has `ADMINISTRATOR`, or sits above the bot in the role hierarchy, the
-   action is downgraded to report-only. A target who already left holds no
-   roles, so a ban still runs by user id; timeout and kick fall back to
-   delete-only. When the target's roles cannot be read at all, the action falls
-   back to delete-only rather than punishing blind.
+   action is downgraded to report-only, logged as `moderation_punitive_refused`
+   with the reason, and the card says which rule refused it. A target who
+   already left holds no roles, so a ban still runs by user id; timeout and
+   kick fall back to delete-only. When the target's roles cannot be read at
+   all, the action falls back to delete-only rather than punishing blind.
 3. **Execution** ([`actions.py`](../src/optimus/services/moderation/actions.py))
    applies the action through layered controls (next section).
 4. **Audit** persists the detection + action row; **report** posts an embed with
