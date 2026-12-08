@@ -32,7 +32,7 @@ from optimus.services.moderation.coordinator import CardCleanup, ModerationCoord
 from optimus.services.moderation.service import build_coordinator
 from optimus.services.moderation.sweep import SweepOutcome
 from optimus.shared.review import ReportData, build_card
-from tests.unit.test_coordinator import _build, _cfg, _FakeRest, _target
+from tests.unit.coordinator_fakes import FakeRest, make_cfg, make_coordinator, make_target
 
 
 def _event(message_id: int, attachment_id: int = 1, **kw: Any) -> VerdictEvent:
@@ -56,7 +56,7 @@ class _Harness:
     """A real coordinator on report_only, with recording collaborators."""
 
     def __init__(self, **cfg: Any) -> None:
-        self.rest = _FakeRest()
+        self.rest = FakeRest()
         self.reports: list[ReportData] = []
         self.audits: list[tuple[str, bool]] = []
         self.sweeps: list[int] = []
@@ -69,11 +69,11 @@ class _Harness:
             self.sweeps.append(event.message_id)
             return SweepOutcome(deleted=2, channels=2)
 
-        self.coord: ModerationCoordinator = _build(
+        self.coord: ModerationCoordinator = make_coordinator(
             rest=self.rest,
             redis=fakeredis.aioredis.FakeRedis(decode_responses=True),
-            cfg=_cfg(configured_action=Action.REPORT_ONLY, **cfg),
-            target=_target(),
+            cfg=make_cfg(configured_action=Action.REPORT_ONLY, **cfg),
+            target=make_target(),
             reports=self.reports,
             audits=self.audits,
             sweep=sweep,
@@ -202,7 +202,7 @@ async def test_safe_mode_never_removes_reposts() -> None:
 
 
 async def test_a_refused_delete_still_gets_a_card() -> None:
-    class _NoDelete(_FakeRest):
+    class _NoDelete(FakeRest):
         async def delete_message(self, channel_id: int, message_id: int) -> None:
             raise RuntimeError("Missing Permissions")
 

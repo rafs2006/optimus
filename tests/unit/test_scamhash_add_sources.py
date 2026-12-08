@@ -28,7 +28,7 @@ from optimus.services.interactions.service import (
     _resolve_add_options,
     parse_cdn_image_url,
 )
-from tests.unit.test_interactions_handlers import MANAGE, FakeDeps
+from tests.unit.interaction_fakes import MANAGE, FakeDeps
 
 CDN = "https://cdn.discordapp.com/attachments/111/222/scam.png?ex=1&is=2&hm=3"
 

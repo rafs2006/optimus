@@ -18,8 +18,8 @@ from typing import Any
 from optimus.contracts.events import Action
 from optimus.i18n import translate
 from optimus.shared.review import merge_reports
+from tests.unit.coordinator_fakes import make_target
 from tests.unit.test_confirm_campaign_cleanup import scope as _scope_fixture
-from tests.unit.test_coordinator import _target
 from tests.unit.test_departed_ban_auto_close import _departed, _event, _Harness
 
 
@@ -121,7 +121,7 @@ async def test_channels_outside_the_window_do_not_count() -> None:
 
 
 async def test_a_moderator_posting_around_is_not_banned() -> None:
-    h = _h(target=_target(is_administrator=True))
+    h = _h(target=make_target(is_administrator=True))
     await _run(h, [_post(m, 200 + m) for m in range(10, 14)])
     assert "ban_member" not in h.rest.calls
 

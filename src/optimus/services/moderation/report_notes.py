@@ -10,11 +10,14 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from optimus.contracts.events import Action, OcrFindings
+from optimus.contracts.events import Action, OcrFindings, VerdictEvent
+from optimus.core.logging import get_logger
 from optimus.i18n import translate
 from optimus.services.moderation.settlement import banned
 from optimus.services.moderation.sweep import SweepOutcome
 from optimus.shared.outcomes import ActionResult
+
+_log = get_logger(__name__)
 
 #: Discord embed field values cap at 1024 chars; leave headroom for the
 #: ellipsis marker when a hostile image OCRs into a wall of text.
@@ -50,6 +53,36 @@ class Boundary(StrEnum):
     DEPARTED = "departed"
     #: The uploader's roles could not be read, so nothing punitive ran.
     UNVERIFIED = "unverified"
+    #: Refused outright: the uploader owns the server.
+    REFUSED_GUILD_OWNER = "refused_guild_owner"
+    #: Refused outright: the uploader has Administrator.
+    REFUSED_ADMINISTRATOR = "refused_administrator"
+    #: Refused outright: the uploader's top role is at or above the bot's
+    #: (moderators, and most bots and apps, which get their own role).
+    REFUSED_ROLE_HIERARCHY = "refused_role_hierarchy"
+    #: Refused outright: the message is the bot's own.
+    REFUSED_SELF = "refused_self"
+
+
+def refused(event: VerdictEvent, reason: str, action: Action) -> Boundary | None:
+    """Log a punishment the privilege check refused; the card says why too.
+
+    Before this, a refusal only bumped a metric and the card read a bare
+    ``report_only``, which looked like the configured policy was ignored.
+    """
+    _log.info(
+        "moderation_punitive_refused",
+        guild_id=event.guild_id,
+        message_id=event.message_id,
+        uploader_id=event.uploader_id,
+        action=action.value,
+        reason=reason,
+        confirmed=event.confirmed_by is not None,
+    )
+    try:
+        return Boundary(f"refused_{reason}")
+    except ValueError:
+        return None
 
 
 def action_note(

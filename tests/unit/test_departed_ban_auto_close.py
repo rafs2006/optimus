@@ -29,7 +29,7 @@ from optimus.shared.review import (
     decided_note,
     merge_reports,
 )
-from tests.unit.test_coordinator import _build, _cfg, _FakeRest, _target
+from tests.unit.coordinator_fakes import FakeRest, make_cfg, make_coordinator, make_target
 
 
 class _DiscordError(Exception):
@@ -74,7 +74,7 @@ class _Harness:
     def __init__(
         self, *, target: TargetContext | None, action: Action = Action.DELETE_BAN, **cfg: Any
     ) -> None:
-        self.rest = _FakeRest()
+        self.rest = FakeRest()
         self.reports: list[ReportData] = []
         self.audits: list[tuple[str, bool]] = []
         self.closes: list[tuple[Any, ...]] = []
@@ -83,10 +83,10 @@ class _Harness:
         async def sweep(_event: VerdictEvent) -> SweepOutcome:
             return SweepOutcome(deleted=1, channels=1)
 
-        self.coord: ModerationCoordinator = _build(
+        self.coord: ModerationCoordinator = make_coordinator(
             rest=self.rest,
             redis=fakeredis.aioredis.FakeRedis(decode_responses=True),
-            cfg=_cfg(configured_action=action, **cfg),
+            cfg=make_cfg(configured_action=action, **cfg),
             target=target,
             reports=self.reports,
             audits=self.audits,
@@ -219,7 +219,7 @@ async def test_confirm_bans_a_departed_uploader_and_stays_a_moderator_card() -> 
 
 
 async def test_member_fully_handled_closes_the_card() -> None:
-    h = _Harness(target=_target())
+    h = _Harness(target=make_target())
     await h.coord.handle_verdict(_event())
     (card,) = h.reports
     assert card.auto_handled
@@ -227,7 +227,7 @@ async def test_member_fully_handled_closes_the_card() -> None:
 
 
 async def test_delete_only_policy_fully_handled_closes_the_card() -> None:
-    h = _Harness(target=_target(), action=Action.DELETE)
+    h = _Harness(target=make_target(), action=Action.DELETE)
     await h.coord.handle_verdict(_event())
     assert h.reports[0].auto_handled
 
@@ -259,20 +259,20 @@ async def test_safe_mode_keeps_the_card_open() -> None:
 
 
 async def test_role_hierarchy_refusal_keeps_the_card_open() -> None:
-    h = _Harness(target=_target(top_role_position=9))
+    h = _Harness(target=make_target(top_role_position=9))
     result = await h.coord.handle_verdict(_event())
     assert result.action is Action.REPORT_ONLY
     assert not h.reports[0].auto_handled
 
 
 async def test_member_report_keeps_the_card_open() -> None:
-    h = _Harness(target=_target())
+    h = _Harness(target=make_target())
     await h.coord.handle_verdict(_event(reported_by=55))
     assert not h.reports[0].auto_handled
 
 
 async def test_match_without_a_hash_keeps_the_card_open() -> None:
-    h = _Harness(target=_target())
+    h = _Harness(target=make_target())
     await h.coord.handle_verdict(_event(matched_hash_id=None))
     assert not h.reports[0].auto_handled
 

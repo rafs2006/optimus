@@ -27,13 +27,13 @@ from optimus.services.interactions.logic import (
     InteractionRejected,
 )
 from optimus.services.interactions.service import _resolve_import_options, error_message
-from tests.unit.test_interactions_handlers import FakeDeps, _ctx
+from tests.unit.interaction_fakes import FakeDeps, make_ctx
 
 ATTACHMENT_ID = 1423456789012345678
 
 
 def _import_ctx(file_value: Any) -> InteractionContext:
-    return _ctx("scamhash", subcommand="import", file=file_value)
+    return make_ctx("scamhash", subcommand="import", file=file_value)
 
 
 def _upload(body: bytes, *, size: int | None = None) -> SimpleNamespace:
@@ -66,7 +66,7 @@ async def _export_from(*rows: tuple[int, int, int]) -> bytes:
         source.hashes[f"h{n}"] = GuildHash(
             hash_id=f"h{n}", phash=p, dhash=d, whash=w, ahash=0, source="local"
         )
-    resp = await handle_command(_ctx("scamhash", subcommand="export"), source)
+    resp = await handle_command(make_ctx("scamhash", subcommand="export"), source)
     assert resp.i18n_key == "command.export_ok"
     assert isinstance(resp.attachment, str)
     return resp.attachment.encode("utf-8")

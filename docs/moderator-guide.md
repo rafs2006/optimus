@@ -151,6 +151,18 @@ Notes on cards:
   `the uploader was already banned` instead. If the bot cannot read the uploader's roles at all,
   it never punishes blind: it deletes the post and the card says the
   punishment was skipped.
+- **A refused punishment says why.** The bot never punishes the server
+  owner, an administrator, anyone whose top role is at or above its own
+  (moderators, and most bots and apps), or itself. Then the card reads, for
+  example, `report_only — delete_ban refused: the uploader is an
+  administrator`.
+- **Review as scam on a bot's message.** The action is aimed at the
+  message's author, so on a copy posted by a bot or app (a reporting app,
+  for example) it is aimed at that bot, not at the scammer. The image is
+  still added to the blocklist. When the policy would act, the reply warns
+  about this; under safe mode or `report_only` it just says nothing was
+  actioned. To act on the
+  scammer, run *Review as scam* on their own post, or ban them by hand.
 - After **Confirm scam**, the folded card also shows what enforcement did
   (`Action: …`). Cards from `/scamhash review` are posted already folded,
   since a moderator already made the call.

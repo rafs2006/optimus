@@ -36,7 +36,7 @@ from optimus.services.moderation.priority import (
     QueueFullError,
     classify_action,
 )
-from optimus.services.moderation.report_notes import Boundary, action_note, ocr_summary
+from optimus.services.moderation.report_notes import Boundary, action_note, ocr_summary, refused
 from optimus.services.moderation.settlement import (
     banned,
     followup_path,
@@ -523,7 +523,7 @@ class ModerationCoordinator:
                 if action is Action.DELETE_BAN:
                     return action, decision, Boundary.DEPARTED_BANNED
                 return Action.DELETE, decision, Boundary.DEPARTED
-            return Action.REPORT_ONLY, Decision.MOD_QUEUE, None
+            return Action.REPORT_ONLY, Decision.MOD_QUEUE, refused(event, reason, action)
         return action, decision, None
 
     async def _execute(

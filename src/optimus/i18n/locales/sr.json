@@ -28,7 +28,11 @@
     "boundary_departed": "{action} preskočeno: pošiljalac je već napustio server",
     "boundary_unverified": "{action} preskočeno: nije moguće proveriti uloge pošiljaoca",
     "spread_channels": "slično poklapanje objavljeno u {channels} kanala za {minutes} min",
-    "match_and_risk": "poklapanje sa crnom listom + tekst prevare (OCR kritično)"
+    "match_and_risk": "poklapanje sa crnom listom + tekst prevare (OCR kritično)",
+    "boundary_refused_guild_owner": "{action} odbijeno: pošiljalac je vlasnik ovog servera",
+    "boundary_refused_administrator": "{action} odbijeno: pošiljalac je administrator",
+    "boundary_refused_role_hierarchy": "{action} odbijeno: najviša uloga pošiljaoca je jednaka ili iznad uloge Optimusa (moderatori i većina botova)",
+    "boundary_refused_self": "{action} odbijeno: poruka je Optimusova"
   },
   "command": {
     "no_permission": "Nemate dozvolu da koristite ovu komandu.",
@@ -165,7 +169,8 @@
     "unwhitelist_missing": "Nije pronađeno: {entries}.",
     "unwhitelist_done": "Uklonjeno stavki bele liste: {count}: {entries}. Optimus ponovo označava te slike.{notes}",
     "unwhitelist_preview": "Stavki bele liste: {count}{filter}: {entries}.\nNišta još nije uklonjeno. Pokrenite istu komandu sa `confirm:True` da ih uklonite.",
-    "unwhitelist_preview_more": " i još {more}"
+    "unwhitelist_preview_more": " i još {more}",
+    "reviewmsg_result_bot_author": "Dodato {added} heševa ({failed} neuspešno), pa se nove kopije ove slike hvataju. Ali <@{author_id}> je bot ili aplikacija, pa je {action} usmereno na njega, a ne na onoga ko je objavio prevaru (Optimus to odbija ako je uloga tog bota jednaka ili iznad njegove). Da biste delovali protiv prevaranta, pokrenite Review as scam na njegovoj objavi ili ga banujte ručno."
   },
   "button": {
     "confirmed_scam": "Otkrivanje #{detection_id} je potvrđeno kao prevara: heš slike je dodat na crnu listu, a poruka je obrisana.",

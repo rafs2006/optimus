@@ -43,7 +43,7 @@ from optimus.shared.review import (
     merge_reports,
     report_title,
 )
-from tests.unit.test_interactions_handlers import ADMIN, FakeDeps
+from tests.unit.interaction_fakes import ADMIN, FakeDeps
 
 # --- the merged card ----------------------------------------------------------
 

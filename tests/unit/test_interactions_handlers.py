@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from optimus.db.models import GuildHash, GuildWhitelist
+from optimus.db.models import GuildHash
 from optimus.i18n import translate
 from optimus.services.interactions.attachment_hash import (
     AttachmentHashError,
@@ -21,10 +20,7 @@ from optimus.services.interactions.handlers import (
     QUEUE_PAGE_SIZE,
     REVIEW_ACTION_PERMISSIONS,
     SETUP_FAILURE_KEYS,
-    ChannelCreation,
-    DetectionFacts,
     InteractionContext,
-    KnownImage,
     SetupFailure,
     _format_age,
     handle_command,
@@ -46,449 +42,7 @@ from optimus.shared.permissions import (
 )
 from optimus.shared.reasons import confirmed_reason
 from optimus.shared.review import ParsedCustomId, ReviewAction
-
-ADMIN = int(Permission.ADMINISTRATOR)
-MANAGE = int(Permission.MANAGE_GUILD)
-#: A typical Discord moderator: can delete and ban, but is not a server manager.
-MOD = int(Permission.MANAGE_MESSAGES | Permission.BAN_MEMBERS)
-NONE = 0
-
-
-class FakeDeps:
-    """An in-memory :class:`InteractionDeps` that records side effects."""
-
-    def __init__(self, **flags: Any) -> None:
-        self.audits: list[tuple[int, int, str, str | None]] = []
-        self._auto_act_threshold = flags.get("auto_act_threshold", 0.85)
-        self.hashes: dict[str, GuildHash] = {}
-        #: hash id of a re-saved copy -> the listed entry the scanner matches it to.
-        self.near_copies: dict[str, str] = flags.get("near_copies", {})
-        self.appeals: dict[int, dict[str, Any]] = {}
-        self.reversed: list[int] = []
-        self.purged: list[int] = []
-        self.safe_mode_disabled: list[int] = []
-        self.config_set: list[tuple[str, Any]] = []
-        self.resolved: list[tuple[int, bool]] = []
-        self._hash_rate_ok = flags.get("hash_rate_ok", True)
-        self._report_rate_ok = flags.get("report_rate_ok", True)
-        self.user_reports: list[dict[str, Any]] = []
-        self._appeal_ok = flags.get("appeal_ok", True)
-        self._owned_detections: set[int] = set(flags.get("owned_detections", {77}))
-        self._next_appeal_id = 1
-        # -- global trust lane -------------------------------------------------
-        #: guild ids approved (allowlisted) for global contribution.
-        self.trusted_guilds: set[int] = set(flags.get("trusted_guilds", set()))
-        #: application owner ids returned by rest_owner_ids.
-        self.owner_ids: set[int] = set(flags.get("owner_ids", {1000}))
-        #: what global_vote returns: "candidate", "promoted", or None (refused).
-        self._vote_result = flags.get("vote_result", "candidate")
-        #: hash_ids with a live global entry — global_dispute returns True.
-        self._global_hashes: set[str] = set(flags.get("global_hashes", set()))
-        self.global_votes: list[dict[str, Any]] = []
-        self.links: list[set[int]] = []
-        #: what rest_bot_in_guild answers: True, False (not in it) or None.
-        self.bot_in_guild: bool | None = flags.get("bot_in_guild", True)
-        self.global_disputes: list[str] = []
-        #: attachment_id -> exception to raise, or a hash_id string to return.
-        self._attachment_outcomes: dict[int, Any] = flags.get("attachment_outcomes", {})
-        self.confirmed_scams: list[dict[str, Any]] = []
-        #: Reason enforcement_blocked returns; None means "nothing in the way".
-        self._enforcement_blocked: str | None = flags.get("enforcement_blocked")
-        self.blocked_checks: list[tuple[int, int, str]] = []
-        #: What /config permissions sees; ``None`` models "cannot check".
-        self._access_report = flags.get("access_report")
-        #: Extra get_config fields (e.g. action_policy/safe_mode) so reviewmsg
-        #: outcome-reporting tests can drive each policy branch.
-        self.config: dict[str, Any] = {"locale": "en", **flags.get("config", {})}
-        # -- review-button surface -------------------------------------------
-        #: Explicit rows; when absent, get_detection fabricates one per id
-        #: (with stored hashes) unless ``detection_missing`` is set.
-        self.detections: dict[int, DetectionFacts] = dict(flags.get("detections", {}))
-        #: review card message id -> detection ids shown on it
-        self.cards: dict[int, list[int]] = dict(flags.get("cards", {}))
-        self.confirm_meta: list[dict[str, Any]] = []
-        #: whitelist_removed passed with each confirmed scam.
-        self.whitelist_removed_sent: list[int] = []
-        self.reposted: list[list[int]] = []
-        self._repost_fails: bool = bool(flags.get("repost_fails", False))
-        self._detection_missing = flags.get("detection_missing", False)
-        #: hashes for fabricated detections; pass ``stored_hashes=None`` to
-        #: model a member report filed without hashes.
-        self._stored_hashes = flags.get(
-            "stored_hashes", {"phash": 0xABC, "dhash": 2, "whash": 3, "ahash": 4}
-        )
-        self._attachment_url = flags.get("attachment_url", "https://cdn/att.png")
-        self._rest_ban_ok = flags.get("rest_ban_ok", True)
-        self._rest_unban_ok = flags.get("rest_unban_ok", True)
-        #: id the fake provisioner returns; ``None`` models a REST refusal,
-        #: whose reason is then taken from ``setup_failure``.
-        self._created_channel_id = flags.get("created_channel_id", 555)
-        self._setup_failure: SetupFailure = flags.get("setup_failure", SetupFailure.UNKNOWN)
-        self._setup_retry_seconds: int | None = flags.get("setup_retry_seconds")
-        self.created_channels: list[dict[str, Any]] = []
-        self.deleted_messages: list[tuple[int, int]] = []
-        self.bans: list[dict[str, Any]] = []
-        self.unbans: list[tuple[int, int]] = []
-        self.detection_actions: list[tuple[int, str]] = []
-        self.backfilled_hashes: list[tuple[int, dict[str, int]]] = []
-        self.whitelisted: list[GuildWhitelist] = []
-        #: What open_queue returns, before the handler's page-size cap.
-        self._queue = flags.get("queue", {"total": 0, "rows": []})
-
-    async def add_guild_hash(self, guild_id: int, gh: GuildHash) -> GuildHash:
-        # Mirrors DbDeps: an id this server already lists keeps its row.
-        return self.hashes.setdefault(gh.hash_id, gh)
-
-    async def known_image(self, guild_id: int, hashes: AttachmentHashes) -> KnownImage:
-        # Mirrors DbDeps: the same image is "already listed"; a configured
-        # near-copy is "already caught".
-        hash_id = f"{hashes.phash:016x}"
-        if hash_id in self.hashes:
-            return KnownImage(entry=self.hashes[hash_id], exact=True)
-        near = self.near_copies.get(hash_id)
-        if near is not None and near in self.hashes:
-            return KnownImage(entry=self.hashes[near])
-        return KnownImage()
-
-    async def remove_guild_hash(self, guild_id: int, hash_id: str) -> int:
-        return 1 if self.hashes.pop(hash_id, None) is not None else 0
-
-    async def list_guild_hashes(self, guild_id: int) -> list[GuildHash]:
-        return list(self.hashes.values())
-
-    async def add_whitelist(self, guild_id: int, entry: GuildWhitelist) -> GuildWhitelist:
-        # Mirrors the database: each entry gets the next number.
-        if entry.id is None:
-            entry.id = max((w.id or 0 for w in self.whitelisted), default=0) + 1
-        self.whitelisted.append(entry)
-        return entry
-
-    async def list_whitelist(self, guild_id: int) -> list[GuildWhitelist]:
-        return list(self.whitelisted)
-
-    async def remove_whitelist(self, guild_id: int, entry_ids: Sequence[int]) -> int:
-        before = len(self.whitelisted)
-        self.whitelisted = [w for w in self.whitelisted if w.id not in set(entry_ids)]
-        return before - len(self.whitelisted)
-
-    def auto_act_threshold(self) -> float:
-        return float(self._auto_act_threshold)
-
-    async def get_config(self, guild_id: int) -> dict[str, Any]:
-        return dict(self.config)
-
-    async def set_config_field(self, guild_id: int, field: str, value: Any) -> None:
-        self.config_set.append((field, value))
-
-    async def stats_summary(self, guild_id: int) -> dict[str, Any]:
-        return {"detections": 3, "hours": 24, "boots": 5, "first_boot": "2026-08-01"}
-
-    async def purge_guild(self, guild_id: int) -> int:
-        self.purged.append(guild_id)
-        return 7
-
-    async def detection_belongs_to(self, guild_id: int, detection_id: int, user_id: int) -> bool:
-        return detection_id in self._owned_detections
-
-    async def open_appeal(self, guild_id: int, detection_id: int, user_id: int) -> int:
-        appeal_id = self._next_appeal_id
-        self._next_appeal_id += 1
-        self.appeals[appeal_id] = {"detection_id": detection_id, "user_id": user_id}
-        return appeal_id
-
-    async def get_appeal(self, guild_id: int, appeal_id: int) -> dict[str, Any] | None:
-        return self.appeals.get(appeal_id)
-
-    async def resolve_appeal(self, guild_id: int, appeal_id: int, *, approved: bool) -> None:
-        self.resolved.append((appeal_id, approved))
-
-    async def reverse_detection_action(self, guild_id: int, detection_id: int) -> None:
-        self.reversed.append(detection_id)
-
-    async def disable_safe_mode(self, guild_id: int) -> None:
-        self.safe_mode_disabled.append(guild_id)
-
-    async def local_hash(self, guild_id: int, hash_id: str) -> GuildHash | None:
-        return self.hashes.get(hash_id)
-
-    async def enforcement_blocked(
-        self, guild_id: int, channel_id: int, *, action: str, locale: str
-    ) -> str | None:
-        self.blocked_checks.append((guild_id, channel_id, action))
-        return self._enforcement_blocked
-
-    async def has_pending_scan(self, guild_id: int) -> bool:
-        return bool(getattr(self, "pending_scan", False))
-
-    async def access_report(self, guild_id: int) -> Any:
-        return self._access_report
-
-    async def hash_rate_ok(self, user_id: int) -> bool:
-        return self._hash_rate_ok
-
-    async def report_rate_ok(self, user_id: int) -> bool:
-        return self._report_rate_ok
-
-    async def appeal_cooldown_ok(self, user_id: int) -> bool:
-        return self._appeal_ok
-
-    async def audit(
-        self, guild_id: int, actor_id: int, action: str, *, target: str | None = None
-    ) -> None:
-        self.audits.append((guild_id, actor_id, action, target))
-
-    async def is_trusted_guild(self, guild_id: int) -> bool:
-        return guild_id in self.trusted_guilds
-
-    async def trust_guild(self, guild_id: int, *, added_by: int) -> bool:
-        if guild_id in self.trusted_guilds:
-            return False
-        self.trusted_guilds.add(guild_id)
-        return True
-
-    async def untrust_guild(self, guild_id: int) -> bool:
-        if guild_id not in self.trusted_guilds:
-            return False
-        self.trusted_guilds.discard(guild_id)
-        return True
-
-    async def list_trusted_guilds(self) -> list[int]:
-        return sorted(self.trusted_guilds)
-
-    async def rest_bot_in_guild(self, guild_id: int) -> bool | None:
-        return self.bot_in_guild
-
-    async def link_guilds(self, guild_id: int, other_id: int, *, added_by: int) -> Any:
-        from optimus.services.interactions.handlers import LinkResult
-
-        self.links.append({guild_id, other_id})
-        return LinkResult(members=tuple(sorted({guild_id, other_id})), gained={other_id: 3})
-
-    async def unlink_guild(self, guild_id: int) -> bool:
-        before = len(self.links)
-        self.links = [g for g in self.links if guild_id not in g]
-        return len(self.links) != before
-
-    async def list_links(self) -> list[list[int]]:
-        return [sorted(g) for g in self.links]
-
-    async def global_vote(
-        self,
-        *,
-        hash_id: str,
-        phash: int,
-        dhash: int,
-        whash: int,
-        voter_user_id: int,
-        voter_guild_id: int,
-    ) -> str | None:
-        self.global_votes.append(
-            {
-                "hash_id": hash_id,
-                "phash": phash,
-                "dhash": dhash,
-                "whash": whash,
-                "voter_user_id": voter_user_id,
-                "voter_guild_id": voter_guild_id,
-            }
-        )
-        return self._vote_result
-
-    async def global_dispute(self, hash_id: str) -> bool:
-        self.global_disputes.append(hash_id)
-        return hash_id in self._global_hashes
-
-    async def rest_owner_ids(self) -> set[int]:
-        return set(self.owner_ids)
-
-    async def compute_attachment_hashes(self, *, attachment_id: int, url: str) -> AttachmentHashes:
-        outcome = self._attachment_outcomes.get(attachment_id, f"{attachment_id:016x}")
-        if isinstance(outcome, Exception):
-            raise outcome
-        # phash is the only field _review_message's downstream store call
-        # derives an id from (`f"{hashes.phash:016x}"`); stash the intended
-        # hash_id string in phash's hex digits so store_attachment_hash below
-        # reproduces it exactly, matching the pre-split fake's behavior.
-        return AttachmentHashes(
-            attachment_id=attachment_id,
-            url=url,
-            phash=int(outcome, 16),
-            dhash=attachment_id,
-            whash=attachment_id,
-            ahash=0,
-            mphash=0,
-            mdhash=0,
-            mwhash=0,
-            mahash=0,
-        )
-
-    async def store_attachment_hash(
-        self, guild_id: int, *, hashes: AttachmentHashes, added_by: int
-    ) -> GuildHash:
-        hash_id = f"{hashes.phash:016x}"
-        existing = self.hashes.get(hash_id)
-        if existing is not None:
-            return existing
-        gh = GuildHash(
-            hash_id=hash_id,
-            phash=hashes.phash,
-            dhash=hashes.dhash,
-            whash=hashes.whash,
-            ahash=hashes.ahash,
-            source="reviewmsg",
-            added_by=added_by,
-        )
-        self.hashes[hash_id] = gh
-        return gh
-
-    async def get_card_detections(
-        self, guild_id: int, card_message_id: int
-    ) -> list[DetectionFacts]:
-        out = []
-        for det_id in self.cards.get(card_message_id, []):
-            det = await self.get_detection(guild_id, det_id)
-            if det is not None:
-                out.append(det)
-        return out
-
-    async def get_message_detections(self, guild_id: int, message_id: int) -> list[DetectionFacts]:
-        return sorted(
-            (d for d in self.detections.values() if d.message_id == message_id),
-            key=lambda d: d.detection_id,
-        )
-
-    async def repost_review_card(
-        self, guild_id: int, detections: list[DetectionFacts]
-    ) -> int | None:
-        if self._repost_fails:
-            return None
-        self.reposted.append([d.detection_id for d in detections])
-        return 900 + len(self.reposted)
-
-    async def get_detection(self, guild_id: int, detection_id: int) -> DetectionFacts | None:
-        if self._detection_missing:
-            return None
-        if detection_id in self.detections:
-            return self.detections[detection_id]
-        return DetectionFacts(
-            detection_id=detection_id,
-            channel_id=111,
-            message_id=222,
-            attachment_id=1,
-            uploader_id=333,
-            hashes=self._stored_hashes,
-        )
-
-    async def set_detection_action(self, guild_id: int, detection_id: int, action: str) -> None:
-        self.detection_actions.append((detection_id, action))
-
-    async def open_queue(self, guild_id: int, *, limit: int) -> dict[str, Any]:
-        rows = list(self._queue["rows"])[:limit]
-        return {"total": self._queue["total"], "rows": rows}
-
-    async def set_detection_hashes(
-        self, guild_id: int, detection_id: int, hashes: dict[str, int]
-    ) -> None:
-        self.backfilled_hashes.append((detection_id, hashes))
-
-    async def rest_delete_message(self, channel_id: int, message_id: int) -> bool:
-        self.deleted_messages.append((channel_id, message_id))
-        return True
-
-    async def rest_ban(
-        self, guild_id: int, user_id: int, *, reason: str, purge_seconds: int
-    ) -> bool:
-        if not self._rest_ban_ok:
-            return False
-        self.bans.append(
-            {"guild_id": guild_id, "user_id": user_id, "reason": reason, "purge": purge_seconds}
-        )
-        return True
-
-    async def rest_unban(self, guild_id: int, user_id: int, *, reason: str) -> bool:
-        if not self._rest_unban_ok:
-            return False
-        self.unbans.append((guild_id, user_id))
-        return True
-
-    async def rest_attachment_url(
-        self, channel_id: int, message_id: int, attachment_id: int
-    ) -> str | None:
-        return self._attachment_url
-
-    async def rest_create_review_channel(
-        self, guild_id: int, *, name: str, mod_role_ids: list[int]
-    ) -> ChannelCreation:
-        if self._created_channel_id is None:
-            return ChannelCreation.failed(
-                self._setup_failure, retry_seconds=self._setup_retry_seconds
-            )
-        self.created_channels.append(
-            {"guild_id": guild_id, "name": name, "mod_role_ids": mod_role_ids}
-        )
-        return ChannelCreation.created(self._created_channel_id)
-
-    async def submit_confirmed_scam(
-        self,
-        guild_id: int,
-        *,
-        channel_id: int,
-        message_id: int,
-        attachment_id: int,
-        uploader_id: int,
-        matched_hash_id: str,
-        confirmed_by: int | None = None,
-        review_card_id: int | None = None,
-        whitelist_removed: int = 0,
-    ) -> None:
-        self.confirm_meta.append({"confirmed_by": confirmed_by, "review_card_id": review_card_id})
-        self.whitelist_removed_sent.append(whitelist_removed)
-        self.confirmed_scams.append(
-            {
-                "guild_id": guild_id,
-                "channel_id": channel_id,
-                "message_id": message_id,
-                "attachment_id": attachment_id,
-                "uploader_id": uploader_id,
-                "matched_hash_id": matched_hash_id,
-            }
-        )
-
-    async def submit_user_report(
-        self,
-        guild_id: int,
-        *,
-        channel_id: int,
-        message_id: int,
-        attachment_id: int,
-        attachment_url: str,
-        uploader_id: int,
-        reporter_id: int,
-    ) -> None:
-        self.user_reports.append(
-            {
-                "guild_id": guild_id,
-                "channel_id": channel_id,
-                "message_id": message_id,
-                "attachment_id": attachment_id,
-                "attachment_url": attachment_url,
-                "uploader_id": uploader_id,
-                "reporter_id": reporter_id,
-            }
-        )
-
-
-def _ctx(command: str, *, perms: int = MANAGE, guild_id: int | None = 1, **opts: Any) -> Any:
-    sub = opts.pop("subcommand", None)
-    return InteractionContext(
-        guild_id=guild_id,
-        user_id=99,
-        member_permissions=perms,
-        command=command,
-        subcommand=sub,
-        options=opts,
-    )
-
+from tests.unit.interaction_fakes import ADMIN, MANAGE, MOD, NONE, FakeDeps, make_ctx, review_ctx
 
 # --- command permission matrix -------------------------------------------------
 
@@ -497,7 +51,7 @@ def _ctx(command: str, *, perms: int = MANAGE, guild_id: int | None = 1, **opts:
 async def test_scamhash_denied_without_manage_messages() -> None:
     for perms in (NONE, BAN):
         with pytest.raises(InteractionRejected) as exc:
-            await handle_command(_ctx("scamhash", perms=perms, subcommand="list"), FakeDeps())
+            await handle_command(make_ctx("scamhash", perms=perms, subcommand="list"), FakeDeps())
         assert exc.value.reason is CommandError.NO_PERMISSION
 
 
@@ -505,46 +59,46 @@ async def test_scamhash_denied_without_manage_messages() -> None:
 @pytest.mark.parametrize("sub", ["list", "whitelist", "export"])
 async def test_every_scamhash_subcommand_is_open_to_moderators(sub: str) -> None:
     # Manage Messages alone, no Manage Server: mods keep and fix the list.
-    resp = await handle_command(_ctx("scamhash", perms=MANAGE_MSGS, subcommand=sub), FakeDeps())
+    resp = await handle_command(make_ctx("scamhash", perms=MANAGE_MSGS, subcommand=sub), FakeDeps())
     assert resp.i18n_key
 
 
 @pytest.mark.asyncio
 async def test_manage_server_alone_still_opens_scamhash() -> None:
-    resp = await handle_command(_ctx("scamhash", perms=MANAGE, subcommand="list"), FakeDeps())
+    resp = await handle_command(make_ctx("scamhash", perms=MANAGE, subcommand="list"), FakeDeps())
     assert resp.i18n_key == "command.hash_list_empty"
 
 
 @pytest.mark.asyncio
 async def test_scamhash_remove_is_open_to_moderators() -> None:
     resp = await handle_command(
-        _ctx("scamhash", perms=MANAGE_MSGS, subcommand="remove", hash_id="nope"), FakeDeps()
+        make_ctx("scamhash", perms=MANAGE_MSGS, subcommand="remove", hash_id="nope"), FakeDeps()
     )
     assert resp.i18n_key
 
 
 @pytest.mark.asyncio
 async def test_admin_satisfies_manage_guild_command() -> None:
-    resp = await handle_command(_ctx("scamhash", perms=ADMIN, subcommand="list"), FakeDeps())
+    resp = await handle_command(make_ctx("scamhash", perms=ADMIN, subcommand="list"), FakeDeps())
     assert resp.i18n_key == "command.hash_list_empty"
 
 
 @pytest.mark.asyncio
 async def test_delete_server_denied_for_manage_guild_only() -> None:
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_ctx("delete_server_data", perms=MANAGE), FakeDeps())
+        await handle_command(make_ctx("delete_server_data", perms=MANAGE), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
 @pytest.mark.asyncio
 async def test_delete_server_allowed_for_admin() -> None:
-    resp = await handle_command(_ctx("delete_server_data", perms=ADMIN), FakeDeps())
+    resp = await handle_command(make_ctx("delete_server_data", perms=ADMIN), FakeDeps())
     assert resp.i18n_key == "command.delete_server_confirm"
 
 
 @pytest.mark.asyncio
 async def test_guild_only_command_in_dm_rejected() -> None:
-    ctx = _ctx("scamhash", perms=ADMIN, guild_id=None, subcommand="list")
+    ctx = make_ctx("scamhash", perms=ADMIN, guild_id=None, subcommand="list")
     with pytest.raises(InteractionRejected) as exc:
         await handle_command(ctx, FakeDeps())
     assert exc.value.reason is CommandError.GUILD_ONLY
@@ -557,7 +111,7 @@ async def test_guild_only_command_in_dm_rejected() -> None:
 async def test_scamhash_add_hashes_the_image_audits_and_stores() -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
+        make_ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
     )
     assert resp.i18n_key == "command.hash_added"
     stored = deps.hashes[f"{5:016x}"]  # FakeDeps hashes to phash == attachment_id
@@ -570,7 +124,7 @@ async def test_scamhash_add_hashes_the_image_audits_and_stores() -> None:
 async def test_scamhash_add_without_resolved_image_is_rejected_gently() -> None:
     """No usable image (wrong file type / nothing resolved) -> guidance, no store."""
     deps = FakeDeps()
-    resp = await handle_command(_ctx("scamhash", subcommand="add"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="add"), deps)
     assert resp.i18n_key == "command.add_not_image"
     assert not deps.hashes
 
@@ -579,7 +133,7 @@ async def test_scamhash_add_without_resolved_image_is_rejected_gently() -> None:
 async def test_scamhash_add_undecodable_image_reports_reason() -> None:
     deps = FakeDeps(attachment_outcomes={5: AttachmentHashError("bad image")})
     resp = await handle_command(
-        _ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
+        make_ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
     )
     assert resp.i18n_key == "command.add_fetch_failed"
     assert resp.params["reason"] == "bad image"
@@ -591,7 +145,7 @@ async def test_scamhash_add_rate_limited() -> None:
     deps = FakeDeps(hash_rate_ok=False)
     with pytest.raises(InteractionRejected) as exc:
         await handle_command(
-            _ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
+            make_ctx("scamhash", subcommand="add", images=[(5, "https://x/scam.png")]), deps
         )
     assert exc.value.reason is CommandError.RATE_LIMITED
 
@@ -600,7 +154,7 @@ async def test_scamhash_add_rate_limited() -> None:
 async def test_config_set_persists_and_audits() -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="retention_days", value="14"), deps
+        make_ctx("config", subcommand="set", field="retention_days", value="14"), deps
     )
     assert resp.i18n_key == "command.config_set_ok"
     assert deps.config_set == [("retention_days", 14)]
@@ -611,7 +165,7 @@ async def test_config_set_persists_and_audits() -> None:
 async def test_config_set_review_channel_renders_as_mention() -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx(
+        make_ctx(
             "config",
             subcommand="set",
             field="review_channel",
@@ -630,7 +184,7 @@ async def test_config_set_review_channel_renders_as_mention() -> None:
 async def test_config_set_review_channel_clear_renders_as_none() -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="review_channel", value="none"), deps
+        make_ctx("config", subcommand="set", field="review_channel", value="none"), deps
     )
     assert resp.i18n_key == "command.config_set_ok"
     assert deps.config_set == [("review_channel", None)]
@@ -676,12 +230,12 @@ async def test_review_button_requires_the_permission_matching_its_action(
     parsed = ParsedCustomId(action=action, detection_id=5)
     for perms in refused:
         with pytest.raises(InteractionRejected) as exc:
-            await handle_review_button(_ctx("", perms=perms), parsed, FakeDeps())
+            await handle_review_button(make_ctx("", perms=perms), parsed, FakeDeps())
         assert exc.value.reason is CommandError.NO_PERMISSION, (action, perms)
     # The matching permission alone -- no Manage Server -- gets through the gate.
-    await handle_review_button(_ctx("", perms=allowed), parsed, FakeDeps())
+    await handle_review_button(make_ctx("", perms=allowed), parsed, FakeDeps())
     # Administrator implies everything, as in Discord.
-    await handle_review_button(_ctx("", perms=ADMIN), parsed, FakeDeps())
+    await handle_review_button(make_ctx("", perms=ADMIN), parsed, FakeDeps())
 
 
 @pytest.mark.asyncio
@@ -690,21 +244,21 @@ async def test_manage_messages_mod_cannot_ban_through_the_bot() -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.BAN_UPLOADER, detection_id=5)
     with pytest.raises(InteractionRejected):
-        await handle_review_button(_ctx("", perms=MANAGE | MANAGE_MSGS), parsed, deps)
+        await handle_review_button(make_ctx("", perms=MANAGE | MANAGE_MSGS), parsed, deps)
     assert deps.bans == []
 
 
 @pytest.mark.asyncio
 async def test_queue_is_open_to_moderators_without_manage_server() -> None:
-    await handle_command(_ctx("queue", perms=MANAGE_MSGS), FakeDeps())
+    await handle_command(make_ctx("queue", perms=MANAGE_MSGS), FakeDeps())
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_ctx("queue", perms=BAN), FakeDeps())
+        await handle_command(make_ctx("queue", perms=BAN), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
 @pytest.mark.asyncio
 async def test_review_button_denied_without_manage_guild() -> None:
-    ctx = _ctx("", perms=NONE)
+    ctx = make_ctx("", perms=NONE)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
     with pytest.raises(InteractionRejected) as exc:
         await handle_review_button(ctx, parsed, FakeDeps())
@@ -716,7 +270,7 @@ async def test_review_button_unknown_detection_reports_missing() -> None:
     """A forged/cross-guild detection id resolves to nothing and does nothing."""
     deps = FakeDeps(detection_missing=True)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.detection_missing"
     assert not deps.hashes
     assert not deps.deleted_messages
@@ -726,7 +280,7 @@ async def test_review_button_unknown_detection_reports_missing() -> None:
 @pytest.mark.asyncio
 async def test_false_positive_whitelists_unbans_reverses_and_audits() -> None:
     deps = FakeDeps()
-    ctx = _ctx("", perms=MOD)
+    ctx = make_ctx("", perms=MOD)
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
     resp = await handle_review_button(ctx, parsed, deps)
     assert resp.i18n_key == "button.marked_false_positive"
@@ -743,7 +297,7 @@ async def test_false_positive_whitelists_unbans_reverses_and_audits() -> None:
 async def test_false_positive_without_image_still_reverses() -> None:
     deps = FakeDeps(stored_hashes=None, attachment_url=None)
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.marked_false_positive_no_hash"
     assert deps.reversed == [5]
     assert not deps.whitelisted
@@ -752,7 +306,7 @@ async def test_false_positive_without_image_still_reverses() -> None:
 @pytest.mark.asyncio
 async def test_confirm_scam_blocklists_stored_hashes_and_deletes() -> None:
     deps = FakeDeps()
-    ctx = _ctx("", perms=MOD)
+    ctx = make_ctx("", perms=MOD)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=9)
     resp = await handle_review_button(ctx, parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam"
@@ -773,7 +327,7 @@ async def test_confirm_scam_on_member_report_refetches_and_backfills() -> None:
     """Member reports carry no hashes; Confirm re-fetches, hashes, backfills."""
     deps = FakeDeps(stored_hashes=None)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=9)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam"
     # FakeDeps.compute_attachment_hashes derives phash from attachment id 1.
     assert f"{1:016x}" in deps.hashes
@@ -786,7 +340,7 @@ async def test_confirm_scam_on_member_report_refetches_and_backfills() -> None:
 async def test_confirm_scam_with_image_gone_still_confirms() -> None:
     deps = FakeDeps(stored_hashes=None, attachment_url=None)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=9)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_no_hash"
     assert not deps.hashes
     assert deps.deleted_messages == [(111, 222)]
@@ -797,7 +351,7 @@ async def test_confirm_scam_with_image_gone_still_confirms() -> None:
 async def test_ban_uploader_bans_with_configured_purge() -> None:
     deps = FakeDeps(config={"ban_purge_hours": 48})
     parsed = ParsedCustomId(action=ReviewAction.BAN_UPLOADER, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.uploader_banned"
     assert deps.bans == [
         {
@@ -815,7 +369,7 @@ async def test_ban_uploader_bans_with_configured_purge() -> None:
 async def test_ban_uploader_purge_capped_at_discord_limit() -> None:
     deps = FakeDeps(config={"ban_purge_hours": 9999})
     parsed = ParsedCustomId(action=ReviewAction.BAN_UPLOADER, detection_id=5)
-    await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert deps.bans[0]["purge"] == 168 * 3600  # 7 days
 
 
@@ -824,7 +378,7 @@ async def test_ban_uploader_rest_refusal_reports_failure() -> None:
     """Role hierarchy / missing perm -> tell the mod, change no state."""
     deps = FakeDeps(rest_ban_ok=False)
     parsed = ParsedCustomId(action=ReviewAction.BAN_UPLOADER, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.action_failed"
     assert not deps.detection_actions
     assert not deps.audits
@@ -834,7 +388,7 @@ async def test_ban_uploader_rest_refusal_reports_failure() -> None:
 async def test_unban_unbans_and_audits() -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.UNBAN, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.uploader_unbanned"
     assert deps.unbans == [(1, 333)]
     assert deps.audits[0][2] == "review.unban"
@@ -844,7 +398,7 @@ async def test_unban_unbans_and_audits() -> None:
 async def test_unban_rest_refusal_reports_failure() -> None:
     deps = FakeDeps(rest_unban_ok=False)
     parsed = ParsedCustomId(action=ReviewAction.UNBAN, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.action_failed"
     assert not deps.audits
 
@@ -853,7 +407,7 @@ async def test_unban_rest_refusal_reports_failure() -> None:
 async def test_whitelist_image_adds_whitelist_entry() -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.WHITELIST_IMAGE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.image_whitelisted"
     assert [w.phash for w in deps.whitelisted] == [0xABC]
     assert deps.whitelisted[0].added_by == 99
@@ -864,7 +418,7 @@ async def test_whitelist_image_adds_whitelist_entry() -> None:
 async def test_whitelist_image_gone_reports_no_image() -> None:
     deps = FakeDeps(stored_hashes=None, attachment_url=None)
     parsed = ParsedCustomId(action=ReviewAction.WHITELIST_IMAGE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.no_image"
     assert not deps.whitelisted
     assert not deps.audits
@@ -875,7 +429,7 @@ async def test_legacy_submit_global_button_explains_removal() -> None:
     """Clicks on cards rendered before the redesign get a self-explaining reply."""
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.SUBMIT_GLOBAL, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.submit_global_removed"
     assert not deps.global_votes
 
@@ -887,7 +441,7 @@ async def test_legacy_submit_global_button_explains_removal() -> None:
 async def test_confirm_votes_globally_on_trusted_opted_in_server() -> None:
     deps = FakeDeps(trusted_guilds={1}, config={"optin_global_db": True})
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam_voted"
     assert deps.global_votes == [
         {
@@ -909,7 +463,7 @@ async def test_confirm_votes_globally_on_trusted_opted_in_server() -> None:
 async def test_confirm_reports_promotion_when_second_server_agrees() -> None:
     deps = FakeDeps(trusted_guilds={1}, config={"optin_global_db": True}, vote_result="promoted")
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam_promoted"
 
 
@@ -918,7 +472,7 @@ async def test_confirm_stays_local_on_untrusted_server() -> None:
     """Opted-in but NOT allowlisted: the anti-poisoning gate."""
     deps = FakeDeps(config={"optin_global_db": True})
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam"
     assert not deps.global_votes
 
@@ -927,7 +481,7 @@ async def test_confirm_stays_local_on_untrusted_server() -> None:
 async def test_confirm_stays_local_when_not_opted_in() -> None:
     deps = FakeDeps(trusted_guilds={1})  # allowlisted but optin_global_db is off
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam"
     assert not deps.global_votes
 
@@ -937,7 +491,7 @@ async def test_confirm_vote_refusal_keeps_local_confirm() -> None:
     """A refused vote (rate limit / revoked hash) must not fail the confirm."""
     deps = FakeDeps(trusted_guilds={1}, config={"optin_global_db": True}, vote_result=None)
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.confirmed_scam"
     assert deps.global_votes  # attempted
     assert not any(a[2] == "global.vote" for a in deps.audits)  # but not recorded
@@ -949,7 +503,7 @@ async def test_false_positive_revokes_global_entry() -> None:
         global_hashes={f"{0xABC:016x}"}, trusted_guilds={1}, config={"optin_global_db": True}
     )
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.marked_false_positive_global_revoked"
     assert deps.global_disputes == [f"{0xABC:016x}"]
     assert (1, 99, "global.dispute", f"{0xABC:016x}") in deps.audits
@@ -959,7 +513,7 @@ async def test_false_positive_revokes_global_entry() -> None:
 async def test_false_positive_without_global_entry_stays_local() -> None:
     deps = FakeDeps()  # no global entry for this hash
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.marked_false_positive"
     assert not any(a[2] == "global.dispute" for a in deps.audits)
 
@@ -986,7 +540,7 @@ async def test_false_positive_cannot_revoke_global_entry_from_a_non_participant(
         config={"optin_global_db": opted_in},
     )
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.marked_false_positive"
     assert deps.global_disputes == []
     assert not any(a[2] == "global.dispute" for a in deps.audits)
@@ -998,7 +552,7 @@ async def test_false_positive_without_ban_members_leaves_the_ban_and_says_so() -
     """Manage Messages can correct the call but must not be a route to unban."""
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MANAGE_MSGS), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MANAGE_MSGS), parsed, deps)
     assert deps.unbans == []
     # Everything that is not an unban still happens.
     assert resp.i18n_key == "button.marked_false_positive"
@@ -1018,7 +572,7 @@ async def test_false_positive_without_ban_members_leaves_the_ban_and_says_so() -
 async def test_false_positive_with_ban_power_still_unbans(perms: int) -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.FALSE_POSITIVE, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=perms), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=perms), parsed, deps)
     assert deps.unbans == [(1, 333)]
     assert resp.card_note_key == "card.handled_whitelisted"
 
@@ -1029,7 +583,7 @@ async def test_false_positive_with_ban_power_still_unbans(perms: int) -> None:
 @pytest.mark.asyncio
 async def test_appeal_open_button() -> None:
     deps = FakeDeps()
-    ctx = _ctx("", perms=NONE)
+    ctx = make_ctx("", perms=NONE)
     resp = await handle_component(ctx, ComponentAction.APPEAL_OPEN, 77, deps)
     assert resp.i18n_key == "dm.appeal_submitted"
     assert deps.appeals[1]["detection_id"] == 77
@@ -1040,7 +594,7 @@ async def test_appeal_open_button_rejects_unowned_detection() -> None:
     # The detection id rides in the forgeable custom id; a user must not be able
     # to open an appeal for a detection that is not theirs (or does not exist).
     deps = FakeDeps(owned_detections=set())
-    ctx = _ctx("", perms=NONE)
+    ctx = make_ctx("", perms=NONE)
     resp = await handle_component(ctx, ComponentAction.APPEAL_OPEN, 999, deps)
     assert resp.i18n_key == "command.appeal_none"
     assert not deps.appeals
@@ -1049,7 +603,7 @@ async def test_appeal_open_button_rejects_unowned_detection() -> None:
 @pytest.mark.asyncio
 async def test_appeal_open_button_rejected_in_dm() -> None:
     deps = FakeDeps()
-    ctx = _ctx("", perms=NONE, guild_id=None)
+    ctx = make_ctx("", perms=NONE, guild_id=None)
     with pytest.raises(InteractionRejected) as excinfo:
         await handle_component(ctx, ComponentAction.APPEAL_OPEN, 77, deps)
     assert excinfo.value.reason is CommandError.GUILD_ONLY
@@ -1060,7 +614,7 @@ async def test_appeal_open_button_rejected_in_dm() -> None:
 async def test_appeal_approve_reverses_action() -> None:
     deps = FakeDeps()
     appeal_id = await deps.open_appeal(1, 333, 99)
-    ctx = _ctx("", perms=MANAGE)
+    ctx = make_ctx("", perms=MANAGE)
     resp = await handle_component(ctx, ComponentAction.APPEAL_APPROVE, appeal_id, deps)
     assert resp.i18n_key == "button.appeal_approved"
     assert deps.resolved == [(appeal_id, True)]
@@ -1074,7 +628,7 @@ async def test_appeal_approve_reverses_action() -> None:
 async def test_appeal_deny_does_not_reverse() -> None:
     deps = FakeDeps()
     appeal_id = await deps.open_appeal(1, 333, 99)
-    ctx = _ctx("", perms=MANAGE)
+    ctx = make_ctx("", perms=MANAGE)
     resp = await handle_component(ctx, ComponentAction.APPEAL_DENY, appeal_id, deps)
     assert resp.i18n_key == "button.appeal_denied"
     assert deps.resolved == [(appeal_id, False)]
@@ -1084,7 +638,7 @@ async def test_appeal_deny_does_not_reverse() -> None:
 @pytest.mark.asyncio
 async def test_appeal_approve_denied_without_permission() -> None:
     deps = FakeDeps()
-    ctx = _ctx("", perms=NONE)
+    ctx = make_ctx("", perms=NONE)
     with pytest.raises(InteractionRejected) as exc:
         await handle_component(ctx, ComponentAction.APPEAL_APPROVE, 1, deps)
     assert exc.value.reason is CommandError.NO_PERMISSION
@@ -1097,8 +651,10 @@ async def test_appeal_approve_denied_without_permission() -> None:
 async def test_safe_mode_resume_requires_manage_guild() -> None:
     deps = FakeDeps()
     with pytest.raises(InteractionRejected):
-        await handle_component(_ctx("", perms=NONE), ComponentAction.SAFE_MODE_RESUME, 1, deps)
-    resp = await handle_component(_ctx("", perms=MANAGE), ComponentAction.SAFE_MODE_RESUME, 1, deps)
+        await handle_component(make_ctx("", perms=NONE), ComponentAction.SAFE_MODE_RESUME, 1, deps)
+    resp = await handle_component(
+        make_ctx("", perms=MANAGE), ComponentAction.SAFE_MODE_RESUME, 1, deps
+    )
     assert resp.i18n_key == "button.safe_mode_resumed"
     assert deps.safe_mode_disabled == [1]
 
@@ -1108,9 +664,9 @@ async def test_delete_confirm_requires_admin_and_purges() -> None:
     deps = FakeDeps()
     confirm = ComponentAction.DELETE_SERVER_CONFIRM
     with pytest.raises(InteractionRejected):
-        await handle_component(_ctx("", perms=MANAGE), confirm, 1, deps)
+        await handle_component(make_ctx("", perms=MANAGE), confirm, 1, deps)
     resp = await handle_component(
-        _ctx("", perms=ADMIN), ComponentAction.DELETE_SERVER_CONFIRM, 1, deps
+        make_ctx("", perms=ADMIN), ComponentAction.DELETE_SERVER_CONFIRM, 1, deps
     )
     assert resp.i18n_key == "command.delete_server_ok"
     assert deps.purged == [1]
@@ -1125,7 +681,7 @@ async def test_scamhash_remove_found_audits() -> None:
     deps.hashes["abc"] = GuildHash(
         hash_id="abc", phash=1, dhash=2, whash=3, ahash=0, source="local"
     )
-    resp = await handle_command(_ctx("scamhash", subcommand="remove", hash_id="abc"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="remove", hash_id="abc"), deps)
     assert resp.i18n_key == "command.hash_removed"
     assert deps.audits[0][2] == "scamhash.remove"
 
@@ -1133,7 +689,7 @@ async def test_scamhash_remove_found_audits() -> None:
 @pytest.mark.asyncio
 async def test_scamhash_remove_not_found_does_not_audit() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_ctx("scamhash", subcommand="remove", hash_id="missing"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="remove", hash_id="missing"), deps)
     assert resp.i18n_key == "command.hash_not_found"
     assert deps.audits == []
 
@@ -1152,7 +708,7 @@ async def test_scamhash_list_non_empty() -> None:
             added_by=42,
             created_at=datetime(2026, 10, day, tzinfo=UTC),
         )
-    resp = await handle_command(_ctx("scamhash", subcommand="list"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="list"), deps)
     assert resp.i18n_key == "command.hash_list_header"
     # Entries are rendered newest first, saying how, by whom and when each
     # was added (the bare id + internal source name told moderators nothing).
@@ -1183,7 +739,7 @@ async def test_scamhash_list_truncates_to_fit_discord_reply() -> None:
             created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=value),
         )
 
-    resp = await handle_command(_ctx("scamhash", subcommand="list"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="list"), deps)
     message = render(resp, "en")
 
     assert resp.i18n_key == "command.hash_list_truncated"
@@ -1204,7 +760,7 @@ async def test_scamhash_import_stores_and_dedupes() -> None:
         '{"phash": 10, "dhash": 0, "whash": 0},'  # duplicate phash -> skipped
         '{"phash": 20, "dhash": 0, "whash": 0}]}'
     )
-    resp = await handle_command(_ctx("scamhash", subcommand="import", file=doc), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="import", file=doc), deps)
     assert resp.i18n_key == "command.import_ok"
     assert resp.params["added"] == 2
     assert resp.params["skipped"] == 1
@@ -1218,7 +774,7 @@ async def test_scamhash_export_roundtrips() -> None:
     deps.hashes["abc"] = GuildHash(
         hash_id="abc", phash=7, dhash=8, whash=9, ahash=0, source="local"
     )
-    resp = await handle_command(_ctx("scamhash", subcommand="export"), deps)
+    resp = await handle_command(make_ctx("scamhash", subcommand="export"), deps)
     assert resp.i18n_key == "command.export_ok"
     assert resp.params["count"] == 1
     assert resp.attachment is not None and '"phash":7' in resp.attachment
@@ -1226,7 +782,7 @@ async def test_scamhash_export_roundtrips() -> None:
 
 @pytest.mark.asyncio
 async def test_scamhash_export_with_no_hashes_explains_instead_of_empty_file() -> None:
-    resp = await handle_command(_ctx("scamhash", subcommand="export"), FakeDeps())
+    resp = await handle_command(make_ctx("scamhash", subcommand="export"), FakeDeps())
     assert resp.i18n_key == "command.export_empty"
     assert resp.attachment is None
 
@@ -1236,7 +792,7 @@ async def test_scamhash_export_with_no_hashes_explains_instead_of_empty_file() -
 
 @pytest.mark.asyncio
 async def test_config_view() -> None:
-    resp = await handle_command(_ctx("config", subcommand="view"), FakeDeps())
+    resp = await handle_command(make_ctx("config", subcommand="view"), FakeDeps())
     assert resp.i18n_key == "command.config_view_header"
     # FakeDeps.get_config's default {"locale": "en"} still renders a summary line.
     assert "**locale**: `en`" in resp.params["summary"]
@@ -1246,7 +802,7 @@ async def test_config_view() -> None:
 async def test_config_view_renders_review_channel_as_mention() -> None:
     deps = FakeDeps()
     deps.get_config = _fake_get_config_with_channel  # type: ignore[method-assign]
-    resp = await handle_command(_ctx("config", subcommand="view"), deps)
+    resp = await handle_command(make_ctx("config", subcommand="view"), deps)
     assert "<#1402357722430570498>" in resp.params["summary"]
     # A mention inside a code span renders as the literal id, which is the raw
     # number a moderator would then have to look up by hand.
@@ -1258,7 +814,7 @@ async def test_config_set_field_values_stay_quoted() -> None:
     """Non-channel values keep their backticks: they are literal input text."""
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="retention_days", value="14"), deps
+        make_ctx("config", subcommand="set", field="retention_days", value="14"), deps
     )
     assert resp.params["value"] == "`14`"
 
@@ -1271,7 +827,7 @@ async def test_config_permissions_reports_blocked_channels() -> None:
             [(10, VIEW_CHANNEL | MANAGE_MESSAGES), (11, VIEW_CHANNEL)], deletes=True
         )
     )
-    resp = await handle_command(_ctx("config", subcommand="permissions"), deps)
+    resp = await handle_command(make_ctx("config", subcommand="permissions"), deps)
     assert resp.i18n_key == "command.permissions_report"
     assert "<#11>" in resp.params["report"]
 
@@ -1279,14 +835,14 @@ async def test_config_permissions_reports_blocked_channels() -> None:
 @pytest.mark.asyncio
 async def test_config_permissions_says_so_when_it_cannot_check() -> None:
     """An unanswerable check must not read as a clean bill of health."""
-    resp = await handle_command(_ctx("config", subcommand="permissions"), FakeDeps())
+    resp = await handle_command(make_ctx("config", subcommand="permissions"), FakeDeps())
     assert resp.i18n_key == "command.permissions_unknown"
 
 
 @pytest.mark.asyncio
 async def test_config_permissions_requires_manage_guild() -> None:
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_ctx("config", subcommand="permissions", perms=NONE), FakeDeps())
+        await handle_command(make_ctx("config", subcommand="permissions", perms=NONE), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
@@ -1298,7 +854,7 @@ async def _fake_get_config_with_channel(guild_id: int) -> dict[str, Any]:
 async def test_config_view_no_row_shows_defaults_message() -> None:
     deps = FakeDeps()
     deps.get_config = _fake_get_config_empty  # type: ignore[method-assign]
-    resp = await handle_command(_ctx("config", subcommand="view"), deps)
+    resp = await handle_command(make_ctx("config", subcommand="view"), deps)
     assert "defaults are in effect" in resp.params["summary"]
 
 
@@ -1361,7 +917,7 @@ async def test_config_set_field_name_matches_config_view_field_name() -> None:
     deps.set_config_field = fake_set_config_field  # type: ignore[method-assign]
 
     set_resp = await handle_command(
-        _ctx(
+        make_ctx(
             "config",
             subcommand="set",
             field="review_channel",
@@ -1371,7 +927,7 @@ async def test_config_set_field_name_matches_config_view_field_name() -> None:
     )
     assert set_resp.i18n_key == "command.config_set_ok"
 
-    view_resp = await handle_command(_ctx("config", subcommand="view"), deps)
+    view_resp = await handle_command(make_ctx("config", subcommand="view"), deps)
     # Unquoted on purpose: backticks would leave Discord showing the raw id.
     assert "**review_channel**: <#1402357722430570498>" in view_resp.params["summary"]
     assert "review_channel_id" not in view_resp.params["summary"]
@@ -1383,7 +939,7 @@ async def test_config_set_field_name_matches_config_view_field_name() -> None:
 @pytest.mark.asyncio
 async def test_setup_creates_private_channel_and_links_it() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_ctx("setup", mod_role=777), deps)
+    resp = await handle_command(make_ctx("setup", mod_role=777), deps)
     assert resp.i18n_key == "command.setup_created"
     assert resp.params == {"channel_id": 555}
     assert deps.created_channels == [
@@ -1396,7 +952,7 @@ async def test_setup_creates_private_channel_and_links_it() -> None:
 @pytest.mark.asyncio
 async def test_setup_without_role_creates_admin_only_channel() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     # Different reply key: it must warn that only admins + the bot can see it.
     assert resp.i18n_key == "command.setup_created_no_role"
     assert deps.created_channels[0]["mod_role_ids"] == []
@@ -1406,7 +962,7 @@ async def test_setup_without_role_creates_admin_only_channel() -> None:
 @pytest.mark.asyncio
 async def test_setup_links_existing_channel_without_creating() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_ctx("setup", channel=888), deps)
+    resp = await handle_command(make_ctx("setup", channel=888), deps)
     assert resp.i18n_key == "command.setup_linked"
     assert resp.params == {"channel_id": 888}
     assert not deps.created_channels
@@ -1416,7 +972,7 @@ async def test_setup_links_existing_channel_without_creating() -> None:
 @pytest.mark.asyncio
 async def test_setup_with_channel_option_repoints_over_existing() -> None:
     deps = FakeDeps(config={"review_channel": 444})
-    resp = await handle_command(_ctx("setup", channel=888), deps)
+    resp = await handle_command(make_ctx("setup", channel=888), deps)
     assert resp.i18n_key == "command.setup_linked"
     assert ("review_channel", 888) in deps.config_set
 
@@ -1424,7 +980,7 @@ async def test_setup_with_channel_option_repoints_over_existing() -> None:
 @pytest.mark.asyncio
 async def test_setup_rerun_reports_existing_channel_instead_of_duplicating() -> None:
     deps = FakeDeps(config={"review_channel": 444})
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     assert resp.i18n_key == "command.setup_already"
     assert resp.params == {"channel_id": 444}
     assert not deps.created_channels
@@ -1434,7 +990,7 @@ async def test_setup_rerun_reports_existing_channel_instead_of_duplicating() -> 
 @pytest.mark.asyncio
 async def test_setup_rest_refusal_reports_failure_without_writes() -> None:
     deps = FakeDeps(created_channel_id=None)
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     assert resp.i18n_key == "command.setup_failed"
     assert not deps.config_set
     assert not deps.audits
@@ -1457,7 +1013,7 @@ async def test_setup_failure_maps_to_its_own_advice(
 ) -> None:
     """Each refusal earns distinct advice -- the whole point of the split."""
     deps = FakeDeps(created_channel_id=None, setup_failure=failure)
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     assert resp.i18n_key == expected_key
     assert not deps.config_set
     assert not deps.audits
@@ -1477,7 +1033,7 @@ async def test_setup_rate_limited_reports_whole_minutes(
         setup_failure=SetupFailure.RATE_LIMITED,
         setup_retry_seconds=seconds,
     )
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     assert resp.i18n_key == "command.setup_failed_rate_limited"
     assert resp.params == {"minutes": expected_minutes}
 
@@ -1486,7 +1042,7 @@ async def test_setup_rate_limited_reports_whole_minutes(
 async def test_setup_rate_limited_without_retry_seconds_still_renders() -> None:
     """A missing retry hint must not produce a placeholder-less template."""
     deps = FakeDeps(created_channel_id=None, setup_failure=SetupFailure.RATE_LIMITED)
-    resp = await handle_command(_ctx("setup"), deps)
+    resp = await handle_command(make_ctx("setup"), deps)
     assert resp.params == {"minutes": 1}
 
 
@@ -1499,13 +1055,13 @@ def test_every_setup_failure_has_a_distinct_locale_key() -> None:
 @pytest.mark.asyncio
 async def test_setup_requires_manage_guild() -> None:
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_ctx("setup", perms=NONE), FakeDeps())
+        await handle_command(make_ctx("setup", perms=NONE), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
 @pytest.mark.asyncio
 async def test_stats_non_empty() -> None:
-    resp = await handle_command(_ctx("stats"), FakeDeps())
+    resp = await handle_command(make_ctx("stats"), FakeDeps())
     assert resp.i18n_key == "command.stats_header"
     assert resp.params["hours"] == 24
     assert "detections" in resp.params  # header renders a body, not a bare colon
@@ -1525,7 +1081,7 @@ async def test_stats_zero_detections_still_shows_persistence_canary() -> None:
         return {"detections": 0, "hours": 24, "boots": 2, "first_boot": "2026-08-01"}
 
     deps.stats_summary = _quiet  # type: ignore[method-assign]
-    resp = await handle_command(_ctx("stats"), deps)
+    resp = await handle_command(make_ctx("stats"), deps)
     # A quiet server must still surface the boot counter — that's the whole
     # point of the canary: verify persistence even when nothing was detected.
     assert resp.i18n_key == "command.stats_header"
@@ -1555,7 +1111,7 @@ async def test_stats_renders_pipeline_load_with_skip_breakdown() -> None:
         rate_limited=29,
         dropped=5,
     )
-    resp = await handle_command(_ctx("stats"), deps)
+    resp = await handle_command(make_ctx("stats"), deps)
     body = render(resp, "en")
     # Thousands separators: a raw 128431 is unreadable at a glance.
     assert "\u2022 Images scanned: 128,431" in body
@@ -1575,7 +1131,7 @@ async def test_stats_renders_pipeline_load_with_skip_breakdown() -> None:
 async def test_stats_omits_skip_breakdown_when_nothing_was_skipped() -> None:
     """A healthy pipeline must not print four zeroes on every invocation."""
     deps = _load_deps(scanned=412, queued=0, skipped=0)
-    body = render(await handle_command(_ctx("stats"), deps), "en")
+    body = render(await handle_command(make_ctx("stats"), deps), "en")
     assert "\u2022 Skipped: 0" in body
     assert "already seen" not in body
 
@@ -1585,7 +1141,7 @@ async def test_stats_omits_load_section_entirely_on_a_fresh_process() -> None:
     """Right after a restart every counter is zero and the section says
     nothing actionable, so it is dropped rather than shown as all zeroes."""
     deps = _load_deps(scanned=0, queued=0, skipped=0)
-    resp = await handle_command(_ctx("stats"), deps)
+    resp = await handle_command(make_ctx("stats"), deps)
     assert resp.params["load"] == ""
     body = render(resp, "en")
     assert "Pipeline load" not in body
@@ -1623,7 +1179,7 @@ async def test_stats_load_section_is_localized() -> None:
 @pytest.mark.asyncio
 async def test_global_refuses_non_owner() -> None:
     deps = FakeDeps(owner_ids={1000})  # ctx.user_id is 99
-    resp = await handle_command(_ctx("global", subcommand="servers"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="servers"), deps)
     assert resp.i18n_key == "command.owner_only"
 
 
@@ -1631,7 +1187,9 @@ async def test_global_refuses_non_owner() -> None:
 async def test_global_fails_closed_when_owner_lookup_fails() -> None:
     """An empty owner set (REST error) must refuse — never grant trust blindly."""
     deps = FakeDeps(owner_ids=set())
-    resp = await handle_command(_ctx("global", subcommand="approve_server", server_id="2"), deps)
+    resp = await handle_command(
+        make_ctx("global", subcommand="approve_server", server_id="2"), deps
+    )
     assert resp.i18n_key == "command.owner_only"
     assert not deps.trusted_guilds
 
@@ -1639,31 +1197,39 @@ async def test_global_fails_closed_when_owner_lookup_fails() -> None:
 @pytest.mark.asyncio
 async def test_global_approve_and_revoke_server() -> None:
     deps = FakeDeps(owner_ids={99})
-    resp = await handle_command(_ctx("global", subcommand="approve_server", server_id="123"), deps)
+    resp = await handle_command(
+        make_ctx("global", subcommand="approve_server", server_id="123"), deps
+    )
     assert resp.i18n_key == "command.global_server_approved"
     assert deps.trusted_guilds == {123}
     assert (1, 99, "global.approve_server", "123") in deps.audits
 
-    resp = await handle_command(_ctx("global", subcommand="approve_server", server_id="123"), deps)
+    resp = await handle_command(
+        make_ctx("global", subcommand="approve_server", server_id="123"), deps
+    )
     assert resp.i18n_key == "command.global_server_already"
 
-    resp = await handle_command(_ctx("global", subcommand="revoke_server", server_id="123"), deps)
+    resp = await handle_command(
+        make_ctx("global", subcommand="revoke_server", server_id="123"), deps
+    )
     assert resp.i18n_key == "command.global_server_revoked"
     assert not deps.trusted_guilds
     assert (1, 99, "global.revoke_server", "123") in deps.audits
 
-    resp = await handle_command(_ctx("global", subcommand="revoke_server", server_id="123"), deps)
+    resp = await handle_command(
+        make_ctx("global", subcommand="revoke_server", server_id="123"), deps
+    )
     assert resp.i18n_key == "command.global_server_missing"
 
 
 @pytest.mark.asyncio
 async def test_global_servers_listing() -> None:
     deps = FakeDeps(owner_ids={99})
-    resp = await handle_command(_ctx("global", subcommand="servers"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="servers"), deps)
     assert resp.i18n_key == "command.global_servers_none"
 
     deps.trusted_guilds.update({5, 3})
-    resp = await handle_command(_ctx("global", subcommand="servers"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="servers"), deps)
     assert resp.i18n_key == "command.global_servers"
     assert resp.params == {"count": 2, "listing": "\u2022 `3`\n\u2022 `5`"}
 
@@ -1672,7 +1238,7 @@ async def test_global_servers_listing() -> None:
 async def test_global_rejects_non_numeric_server_id() -> None:
     deps = FakeDeps(owner_ids={99})
     resp = await handle_command(
-        _ctx("global", subcommand="approve_server", server_id="my-server"), deps
+        make_ctx("global", subcommand="approve_server", server_id="my-server"), deps
     )
     assert resp.i18n_key == "command.global_invalid_server"
     assert not deps.trusted_guilds
@@ -1681,7 +1247,7 @@ async def test_global_rejects_non_numeric_server_id() -> None:
 @pytest.mark.asyncio
 async def test_help_is_available_to_everyone() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_ctx("help", perms=NONE), deps)
+    resp = await handle_command(make_ctx("help", perms=NONE), deps)
     assert resp.i18n_key == "command.help"
     # The rendered text must exist in every locale and mention the guide link.
     assert "github.com/rafs2006/optimus" in render(resp, "en")
@@ -1691,35 +1257,10 @@ async def test_help_is_available_to_everyone() -> None:
 # --- /scamhash reviewmsg and the "Review as scam" context-menu entry ----------
 
 
-def _review_ctx(
-    *,
-    command: str = "scamhash",
-    subcommand: str | None = "review",
-    attachments: list[tuple[int, str]] | None = None,
-    channel_id: int = 111,
-    message_id: int = 222,
-    author_id: int = 333,
-    perms: int = MANAGE,
-) -> InteractionContext:
-    return InteractionContext(
-        guild_id=1,
-        user_id=99,
-        member_permissions=perms,
-        command=command,
-        subcommand=subcommand,
-        options={
-            "channel_id": channel_id,
-            "message_id": message_id,
-            "author_id": author_id,
-            "attachments": attachments if attachments is not None else [(1, "https://x/1.png")],
-        },
-    )
-
-
 @pytest.mark.asyncio
 async def test_reviewmsg_denied_without_manage_guild() -> None:
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_review_ctx(perms=NONE), FakeDeps())
+        await handle_command(review_ctx(perms=NONE), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
@@ -1727,14 +1268,14 @@ async def test_reviewmsg_denied_without_manage_guild() -> None:
 async def test_reviewmsg_rate_limited_rejected() -> None:
     deps = FakeDeps(hash_rate_ok=False)
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_review_ctx(), deps)
+        await handle_command(review_ctx(), deps)
     assert exc.value.reason is CommandError.RATE_LIMITED
 
 
 @pytest.mark.asyncio
 async def test_reviewmsg_no_images_short_circuits() -> None:
     deps = FakeDeps()
-    resp = await handle_command(_review_ctx(attachments=[]), deps)
+    resp = await handle_command(review_ctx(attachments=[]), deps)
     assert resp.i18n_key == "command.reviewmsg_no_images"
     assert deps.confirmed_scams == []
 
@@ -1743,7 +1284,7 @@ async def test_reviewmsg_no_images_short_circuits() -> None:
 async def test_reviewmsg_single_attachment_hashes_and_actions_author() -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _review_ctx(attachments=[(1, "https://x/1.png")], author_id=333), deps
+        review_ctx(attachments=[(1, "https://x/1.png")], author_id=333), deps
     )
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert resp.params == {"added": 1, "failed": 0, "author_id": 333, "action": "report_only"}
@@ -1758,7 +1299,7 @@ async def test_reviewmsg_single_attachment_hashes_and_actions_author() -> None:
 async def test_reviewmsg_multiple_attachments_all_succeed() -> None:
     deps = FakeDeps()
     attachments = [(1, "https://x/1.png"), (2, "https://x/2.png"), (3, "https://x/3.png")]
-    resp = await handle_command(_review_ctx(attachments=attachments), deps)
+    resp = await handle_command(review_ctx(attachments=attachments), deps)
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert resp.params["added"] == 3
     assert resp.params["failed"] == 0
@@ -1770,7 +1311,7 @@ async def test_reviewmsg_multiple_attachments_all_succeed() -> None:
 async def test_reviewmsg_some_attachments_fail_are_skipped() -> None:
     deps = FakeDeps(attachment_outcomes={2: AttachmentHashError("bad image")})
     attachments = [(1, "https://x/1.png"), (2, "https://x/2.png"), (3, "https://x/3.png")]
-    resp = await handle_command(_review_ctx(attachments=attachments), deps)
+    resp = await handle_command(review_ctx(attachments=attachments), deps)
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert resp.params["added"] == 2
     assert resp.params["failed"] == 1
@@ -1787,7 +1328,7 @@ async def test_reviewmsg_all_attachments_fail() -> None:
         }
     )
     attachments = [(1, "https://x/1.png"), (2, "https://x/2.png")]
-    resp = await handle_command(_review_ctx(attachments=attachments), deps)
+    resp = await handle_command(review_ctx(attachments=attachments), deps)
     assert resp.i18n_key == "command.reviewmsg_all_failed"
     assert resp.params == {"failed": 2}
     assert deps.confirmed_scams == []
@@ -1800,7 +1341,7 @@ async def test_reviewmsg_duplicate_hash_is_idempotent() -> None:
     deps = FakeDeps()
     existing = GuildHash(hash_id=f"{1:016x}", phash=1, dhash=1, whash=1, ahash=0, source="local")
     deps.hashes[existing.hash_id] = existing
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert resp.params["added"] == 1
     assert len(deps.confirmed_scams) == 1
@@ -1851,7 +1392,7 @@ async def test_reviewmsg_computes_all_hashes_before_storing_any() -> None:
 
     deps = OrderTrackingDeps()
     attachments = [(1, "https://x/1.png"), (2, "https://x/2.png"), (3, "https://x/3.png")]
-    resp = await handle_command(_review_ctx(attachments=attachments), deps)
+    resp = await handle_command(review_ctx(attachments=attachments), deps)
 
     assert resp.params["added"] == 3
     compute_calls = [c for c in calls if c.startswith("compute:")]
@@ -1872,7 +1413,7 @@ async def test_reviewmsg_reply_reports_configured_action_when_policy_acts() -> N
     actually a config setting."""
     deps = FakeDeps(config={"action_policy": "delete_ban", "review_channel": 444})
     resp = await handle_command(
-        _review_ctx(attachments=[(1, "https://x/1.png")], author_id=333), deps
+        review_ctx(attachments=[(1, "https://x/1.png")], author_id=333), deps
     )
     assert resp.i18n_key == "command.reviewmsg_result_submitted"
     assert resp.params["action"] == "delete_ban"
@@ -1889,7 +1430,7 @@ async def test_reviewmsg_reply_reports_configured_action_when_policy_acts() -> N
 @pytest.mark.asyncio
 async def test_reviewmsg_reply_explains_async_outcome_without_review_channel() -> None:
     deps = FakeDeps(config={"action_policy": "delete_ban"})
-    resp = await handle_command(_review_ctx(), deps)
+    resp = await handle_command(review_ctx(), deps)
 
     assert resp.i18n_key == "command.reviewmsg_result_submitted_no_channel"
     message = render(resp, "en")
@@ -1901,7 +1442,7 @@ async def test_reviewmsg_reply_explains_async_outcome_without_review_channel() -
 @pytest.mark.asyncio
 async def test_reviewmsg_reply_says_report_only_under_report_only_policy() -> None:
     deps = FakeDeps(config={"action_policy": "report_only"})
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert resp.params["action"] == "report_only"
     assert len(deps.confirmed_scams) == 1
@@ -1912,7 +1453,7 @@ async def test_reviewmsg_reply_says_safe_mode_even_with_acting_policy() -> None:
     """Safe mode overrides the configured action in policy.decide, so the
     reply must lead with safe mode, not the (suppressed) acting policy."""
     deps = FakeDeps(config={"action_policy": "delete_ban", "safe_mode": True})
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
     assert resp.i18n_key == "command.reviewmsg_result_safe_mode"
     assert len(deps.confirmed_scams) == 1
 
@@ -1923,7 +1464,7 @@ async def test_context_menu_review_message_routes_to_shared_core() -> None:
     with the slash command -- both are gated by the same permission and both
     read the glue-resolved options in the same shape."""
     deps = FakeDeps()
-    ctx = _review_ctx(command="review_message", subcommand=None)
+    ctx = review_ctx(command="review_message", subcommand=None)
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert len(deps.confirmed_scams) == 1
@@ -1931,7 +1472,7 @@ async def test_context_menu_review_message_routes_to_shared_core() -> None:
 
 @pytest.mark.asyncio
 async def test_context_menu_review_message_denied_without_manage_guild() -> None:
-    ctx = _review_ctx(command="review_message", subcommand=None, perms=NONE)
+    ctx = review_ctx(command="review_message", subcommand=None, perms=NONE)
     with pytest.raises(InteractionRejected) as exc:
         await handle_command(ctx, FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
@@ -1943,7 +1484,7 @@ async def test_context_menu_review_message_denied_without_manage_guild() -> None
 @pytest.mark.asyncio
 async def test_report_message_files_review_and_audits() -> None:
     deps = FakeDeps()
-    ctx = _review_ctx(command="report_message", subcommand=None, perms=NONE)
+    ctx = review_ctx(command="report_message", subcommand=None, perms=NONE)
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.report_ok"
     assert deps.user_reports == [
@@ -1969,7 +1510,7 @@ async def test_report_message_requires_no_permission() -> None:
     """Unlike review_message, a member with zero permissions can report."""
     deps = FakeDeps()
     resp = await handle_command(
-        _review_ctx(command="report_message", subcommand=None, perms=NONE), deps
+        review_ctx(command="report_message", subcommand=None, perms=NONE), deps
     )
     assert resp.i18n_key == "command.report_ok"
 
@@ -1977,7 +1518,7 @@ async def test_report_message_requires_no_permission() -> None:
 @pytest.mark.asyncio
 async def test_report_message_without_images_short_circuits() -> None:
     deps = FakeDeps()
-    ctx = _review_ctx(command="report_message", subcommand=None, perms=NONE, attachments=[])
+    ctx = review_ctx(command="report_message", subcommand=None, perms=NONE, attachments=[])
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.report_no_images"
     assert deps.user_reports == []
@@ -1987,7 +1528,7 @@ async def test_report_message_without_images_short_circuits() -> None:
 async def test_report_message_rate_limited() -> None:
     deps = FakeDeps(report_rate_ok=False)
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_review_ctx(command="report_message", subcommand=None), deps)
+        await handle_command(review_ctx(command="report_message", subcommand=None), deps)
     assert exc.value.reason is CommandError.RATE_LIMITED
     assert deps.user_reports == []
 
@@ -2019,7 +1560,7 @@ async def test_report_slash_command_files_the_same_review() -> None:
     indistinguishable from here down -- no second code path to keep in sync.
     """
     deps = FakeDeps()
-    ctx = _review_ctx(command="report", subcommand=None, perms=NONE)
+    ctx = review_ctx(command="report", subcommand=None, perms=NONE)
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.report_ok"
     assert deps.user_reports == [
@@ -2044,7 +1585,7 @@ async def test_report_slash_command_is_rate_limited_like_the_menu() -> None:
     """The typed surface must not be a way around the per-user report limit."""
     deps = FakeDeps(report_rate_ok=False)
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_review_ctx(command="report", subcommand=None, perms=NONE), deps)
+        await handle_command(review_ctx(command="report", subcommand=None, perms=NONE), deps)
     assert exc.value.reason is CommandError.RATE_LIMITED
     assert deps.user_reports == []
 
@@ -2052,7 +1593,7 @@ async def test_report_slash_command_is_rate_limited_like_the_menu() -> None:
 @pytest.mark.asyncio
 async def test_report_slash_command_without_images_short_circuits() -> None:
     deps = FakeDeps()
-    ctx = _review_ctx(command="report", subcommand=None, perms=NONE, attachments=[])
+    ctx = review_ctx(command="report", subcommand=None, perms=NONE, attachments=[])
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.report_no_images"
     assert deps.user_reports == []
@@ -2075,7 +1616,7 @@ async def test_config_view_explains_every_field() -> None:
         "optin_scan_bots": False,
     }
     assert set(full_config) == set(_CONFIG_VIEW_ORDER)
-    resp = await handle_command(_ctx("config", subcommand="view"), FakeDeps(config=full_config))
+    resp = await handle_command(make_ctx("config", subcommand="view"), FakeDeps(config=full_config))
     summary = resp.params["summary"]
     assert summary.count("-# ") == len(_CONFIG_VIEW_ORDER)
     assert "Default: report_only" in summary  # spot-check one explanation
@@ -2084,7 +1625,7 @@ async def test_config_view_explains_every_field() -> None:
 @pytest.mark.asyncio
 async def test_config_view_explanations_follow_guild_locale() -> None:
     deps = FakeDeps(config={"locale": "sr"})
-    resp = await handle_command(_ctx("config", subcommand="view"), deps)
+    resp = await handle_command(make_ctx("config", subcommand="view"), deps)
     assert "Podrazumevano" in resp.params["summary"]  # Serbian "Default"
 
 
@@ -2101,7 +1642,7 @@ async def test_confirm_scam_button_runs_the_moderation_pipeline() -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.CONFIRM_SCAM, detection_id=5)
 
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
 
     assert resp.i18n_key == "button.confirmed_scam"
     assert len(deps.confirmed_scams) == 1
@@ -2126,7 +1667,7 @@ async def test_reviewmsg_reply_warns_when_permissions_already_rule_the_action_ou
         config={"action_policy": "delete_ban", "review_channel": 444},
         enforcement_blocked="Could not remove the message in <#111>: missing View Channel.",
     )
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
 
     assert resp.i18n_key == "command.reviewmsg_result_blocked"
     message = render(resp, "en")
@@ -2149,7 +1690,7 @@ async def test_reviewmsg_permission_check_is_skipped_for_non_acting_policies() -
         config={"action_policy": "report_only"},
         enforcement_blocked="should never be consulted",
     )
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
 
     assert resp.i18n_key == "command.reviewmsg_result_report_only"
     assert deps.blocked_checks == []
@@ -2161,7 +1702,7 @@ async def test_reviewmsg_permission_check_is_skipped_in_safe_mode() -> None:
         config={"action_policy": "delete_ban", "safe_mode": True},
         enforcement_blocked="should never be consulted",
     )
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
 
     assert resp.i18n_key == "command.reviewmsg_result_safe_mode"
     assert deps.blocked_checks == []
@@ -2171,7 +1712,7 @@ async def test_reviewmsg_permission_check_is_skipped_in_safe_mode() -> None:
 async def test_reviewmsg_reply_stays_optimistic_when_nothing_is_in_the_way() -> None:
     """The check must not add noise to the ordinary, working case."""
     deps = FakeDeps(config={"action_policy": "delete_ban", "review_channel": 444})
-    resp = await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    resp = await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
 
     assert resp.i18n_key == "command.reviewmsg_result_submitted"
     assert deps.blocked_checks == [(1, 111, "delete_ban")]
@@ -2191,7 +1732,7 @@ async def test_dismiss_closes_the_card_without_touching_any_list() -> None:
     """
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.DISMISS, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
 
     assert resp.i18n_key == "button.dismissed"
     assert resp.card_note_key == "card.handled"
@@ -2209,7 +1750,7 @@ async def test_dismiss_closes_the_card_without_touching_any_list() -> None:
 async def test_dismiss_is_audited() -> None:
     deps = FakeDeps()
     parsed = ParsedCustomId(action=ReviewAction.DISMISS, detection_id=5)
-    await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert deps.audits[0][2] == "review.dismiss"
 
 
@@ -2217,7 +1758,7 @@ async def test_dismiss_is_audited() -> None:
 async def test_dismiss_requires_manage_guild() -> None:
     parsed = ParsedCustomId(action=ReviewAction.DISMISS, detection_id=5)
     with pytest.raises(InteractionRejected) as exc:
-        await handle_review_button(_ctx("", perms=NONE), parsed, FakeDeps())
+        await handle_review_button(make_ctx("", perms=NONE), parsed, FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
@@ -2226,7 +1767,7 @@ async def test_dismiss_rejects_a_detection_from_another_guild() -> None:
     """Custom ids are guessable, so the guild-scoped lookup is the real gate."""
     deps = FakeDeps(detection_missing=True)
     parsed = ParsedCustomId(action=ReviewAction.DISMISS, detection_id=5)
-    resp = await handle_review_button(_ctx("", perms=MOD), parsed, deps)
+    resp = await handle_review_button(make_ctx("", perms=MOD), parsed, deps)
     assert resp.i18n_key == "button.detection_missing"
     assert deps.detection_actions == []
 
@@ -2250,13 +1791,13 @@ def _queue_row(detection_id: int, age_seconds: float, **over: Any) -> dict[str, 
 @pytest.mark.asyncio
 async def test_queue_requires_manage_guild() -> None:
     with pytest.raises(InteractionRejected) as exc:
-        await handle_command(_ctx("queue", perms=NONE), FakeDeps())
+        await handle_command(make_ctx("queue", perms=NONE), FakeDeps())
     assert exc.value.reason is CommandError.NO_PERMISSION
 
 
 @pytest.mark.asyncio
 async def test_queue_reports_an_empty_backlog_distinctly() -> None:
-    resp = await handle_command(_ctx("queue", perms=MOD), FakeDeps())
+    resp = await handle_command(make_ctx("queue", perms=MOD), FakeDeps())
     assert resp.i18n_key == "command.queue_empty"
 
 
@@ -2264,7 +1805,7 @@ async def test_queue_reports_an_empty_backlog_distinctly() -> None:
 async def test_queue_lists_rows_with_jump_links_oldest_first() -> None:
     rows = [_queue_row(7, 200_000.0), _queue_row(8, 7_200.0), _queue_row(9, 120.0)]
     deps = FakeDeps(queue={"total": 3, "rows": rows})
-    resp = await handle_command(_ctx("queue", perms=MOD), deps)
+    resp = await handle_command(make_ctx("queue", perms=MOD), deps)
 
     assert resp.i18n_key == "command.queue"
     assert resp.params["count"] == 3
@@ -2283,7 +1824,7 @@ async def test_queue_caps_the_listing_and_says_how_many_are_hidden() -> None:
     """A long backlog must not blow past Discord's message limit silently."""
     rows = [_queue_row(i, float(i)) for i in range(QUEUE_PAGE_SIZE + 10)]
     deps = FakeDeps(queue={"total": len(rows), "rows": rows})
-    resp = await handle_command(_ctx("queue", perms=MOD), deps)
+    resp = await handle_command(make_ctx("queue", perms=MOD), deps)
 
     assert len(resp.params["listing"].splitlines()) == QUEUE_PAGE_SIZE
     # The count stays honest even though the listing is truncated.
@@ -2326,7 +1867,7 @@ async def test_queue_stays_inside_discords_message_limit() -> None:
         for i in range(QUEUE_PAGE_SIZE)
     ]
     deps = FakeDeps(queue={"total": len(rows), "rows": rows})
-    resp = await handle_command(_ctx("queue", perms=MOD), deps)
+    resp = await handle_command(make_ctx("queue", perms=MOD), deps)
 
     assert len(render(resp, "en")) <= DISCORD_MESSAGE_LIMIT
     # It had to drop rows to fit, and it says so rather than silently hiding them.
@@ -2366,7 +1907,7 @@ async def test_threshold_above_auto_act_is_refused_and_names_the_limit(value: st
     """Above the auto-act bar every image in the server used to raise."""
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="mod_queue_threshold", value=value), deps
+        make_ctx("config", subcommand="set", field="mod_queue_threshold", value=value), deps
     )
     assert resp.i18n_key == "command.config_threshold_too_high"
     assert resp.params["max"] == "0.85"
@@ -2383,7 +1924,7 @@ async def test_threshold_above_auto_act_is_refused_and_names_the_limit(value: st
 async def test_threshold_at_or_below_auto_act_is_accepted(value: str) -> None:
     deps = FakeDeps()
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="mod_queue_threshold", value=value), deps
+        make_ctx("config", subcommand="set", field="mod_queue_threshold", value=value), deps
     )
     assert resp.i18n_key == "command.config_set_ok"
     assert any(a[2] == "config.set" for a in deps.audits)
@@ -2393,7 +1934,7 @@ async def test_threshold_at_or_below_auto_act_is_accepted(value: str) -> None:
 async def test_threshold_ceiling_follows_the_deployment_setting() -> None:
     deps = FakeDeps(auto_act_threshold=0.7)
     resp = await handle_command(
-        _ctx("config", subcommand="set", field="mod_queue_threshold", value="0.75"), deps
+        make_ctx("config", subcommand="set", field="mod_queue_threshold", value="0.75"), deps
     )
     assert resp.i18n_key == "command.config_threshold_too_high"
     assert resp.params["max"] == "0.7"
@@ -2404,7 +1945,7 @@ async def test_evidence_storage_is_no_longer_a_config_field() -> None:
     """It stored nothing; offering it promised a recovery path that did not exist."""
     with pytest.raises(InteractionRejected) as exc:
         await handle_command(
-            _ctx("config", subcommand="set", field="optin_evidence_storage", value="true"),
+            make_ctx("config", subcommand="set", field="optin_evidence_storage", value="true"),
             FakeDeps(),
         )
     assert exc.value.reason is CommandError.UNKNOWN_FIELD
@@ -2414,31 +1955,31 @@ async def test_evidence_storage_is_no_longer_a_config_field() -> None:
 @pytest.mark.asyncio
 async def test_global_link_unlink_and_list() -> None:
     deps = FakeDeps(owner_ids={99})
-    resp = await handle_command(_ctx("global", subcommand="links"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="links"), deps)
     assert resp.i18n_key == "command.global_links_none"
 
-    resp = await handle_command(_ctx("global", subcommand="link_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="link_server", server_id="5"), deps)
     assert resp.i18n_key == "command.global_linked"
     assert resp.params == {"server_id": "5", "count": 2, "gained": "`1` +0, `5` +3"}
     assert (1, 99, "global.link_server", "5") in deps.audits
 
-    resp = await handle_command(_ctx("global", subcommand="links"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="links"), deps)
     assert resp.i18n_key == "command.global_links"
     assert resp.params == {"count": 1, "listing": "\u2022 `1` \u2194 `5`"}
 
-    resp = await handle_command(_ctx("global", subcommand="unlink_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="unlink_server", server_id="5"), deps)
     assert resp.i18n_key == "command.global_unlinked"
-    resp = await handle_command(_ctx("global", subcommand="unlink_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="unlink_server", server_id="5"), deps)
     assert resp.i18n_key == "command.global_not_linked"
 
 
 @pytest.mark.asyncio
 async def test_global_link_refuses_this_server_and_non_owners() -> None:
     deps = FakeDeps(owner_ids={99})
-    resp = await handle_command(_ctx("global", subcommand="link_server", server_id="1"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="link_server", server_id="1"), deps)
     assert resp.i18n_key == "command.global_link_self"
     deps = FakeDeps(owner_ids={1000})
-    resp = await handle_command(_ctx("global", subcommand="link_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="link_server", server_id="5"), deps)
     assert resp.i18n_key == "command.owner_only"
     assert deps.links == []
 
@@ -2446,11 +1987,11 @@ async def test_global_link_refuses_this_server_and_non_owners() -> None:
 @pytest.mark.asyncio
 async def test_global_link_refuses_a_server_the_bot_is_not_in() -> None:
     deps = FakeDeps(owner_ids={99}, bot_in_guild=False)
-    resp = await handle_command(_ctx("global", subcommand="link_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="link_server", server_id="5"), deps)
     assert resp.i18n_key == "command.global_link_not_member"
     assert deps.links == []
 
     deps = FakeDeps(owner_ids={99}, bot_in_guild=None)  # Discord could not say
-    resp = await handle_command(_ctx("global", subcommand="link_server", server_id="5"), deps)
+    resp = await handle_command(make_ctx("global", subcommand="link_server", server_id="5"), deps)
     assert resp.i18n_key == "command.global_link_unverified"
     assert deps.links == []

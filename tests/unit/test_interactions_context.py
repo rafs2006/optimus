@@ -246,6 +246,7 @@ async def test_resolve_message_target_for_report_uses_link_channel() -> None:
         "channel_id": 500,
         "message_id": 600,
         "author_id": 777,
+        "author_is_bot": False,
         # Non-image attachments are filtered out before the handler sees them.
         "attachments": [(1, "https://cdn/1.bin")],
     }

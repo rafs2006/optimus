@@ -81,6 +81,7 @@ from optimus.services.interactions.logic import (
     decode_component_id,
 )
 from optimus.services.interactions.review_buttons import handle_review_button
+from optimus.services.interactions.review_target import review_options
 from optimus.shared.explain import explain_preflight
 from optimus.shared.permissions import (
     AccessReport,
@@ -1322,19 +1323,6 @@ def _pool_diagnostics(session: Any) -> dict[str, int | str]:
         return {"pool_diagnostics_error": str(exc)}
 
 
-def _image_attachments(attachments: Any) -> list[tuple[int, str]]:
-    """Filter a message's attachments down to ``(id, url)`` pairs for images.
-
-    A scam post usually carries several images (screenshots, QR codes) but can
-    also attach unrelated files (e.g. a PDF) that ``attachment_hash`` cannot
-    decode -- filtering on ``media_type`` here avoids a doomed fetch attempt
-    for those rather than surfacing them as a per-attachment failure below.
-    """
-    return [
-        (int(att.id), att.url) for att in attachments if (att.media_type or "").startswith("image/")
-    ]
-
-
 def _context_menu_context(interaction: Any) -> InteractionContext:
     """Adapt a MESSAGE context-menu interaction (review or member report).
 
@@ -1360,12 +1348,7 @@ def _context_menu_context(interaction: Any) -> InteractionContext:
         user_id=int(interaction.user.id),
         member_permissions=perms,
         command=command,
-        options={
-            "channel_id": int(message.channel_id),
-            "message_id": int(message.id),
-            "author_id": int(message.author.id),
-            "attachments": _image_attachments(message.attachments),
-        },
+        options=review_options(message),
         locale=str(getattr(interaction, "locale", "en") or "en"),
     )
 
@@ -1573,12 +1556,7 @@ async def _resolve_message_target_options(
         member_permissions=ctx.member_permissions,
         command=ctx.command,
         subcommand=ctx.subcommand,
-        options={
-            "channel_id": int(message.channel_id),
-            "message_id": int(message.id),
-            "author_id": int(message.author.id),
-            "attachments": _image_attachments(message.attachments),
-        },
+        options=review_options(message),
         locale=ctx.locale,
     )
 

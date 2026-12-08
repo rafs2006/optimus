@@ -30,7 +30,7 @@ from optimus.i18n import translate
 from optimus.services.interactions.attachment_hash import AttachmentHashes
 from optimus.services.interactions.handlers import InteractionContext, handle_command
 from optimus.services.interactions.service import DbDeps
-from tests.unit.test_interactions_handlers import FakeDeps
+from tests.unit.interaction_fakes import FakeDeps
 
 GUILD = 111111111111111111
 MOD = 444444444444444444
