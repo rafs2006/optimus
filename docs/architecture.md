@@ -304,14 +304,22 @@ runs a fixed sequence: **config → policy → boundaries → execute → audit 
 
 1. **Policy** ([`policy.py`](../src/optimus/services/moderation/policy.py)) is a
    pure function of (verdict, confidence, guild config). Two thresholds gate it:
-   below `mod_queue_threshold` → `NONE`, except a `SCAM` match on the guild's
-   own list (confidence falls to ~0.25–0.33 at the match threshold, so the
+   below `mod_queue_threshold` → `NONE`, except a `SCAM` or (since #87)
+   `AMBIGUOUS` match on the guild's own list (confidence falls to ~0.25–0.33
+   at the match threshold and an `AMBIGUOUS` one never passes ~0.33, so the
    bar would drop real matches), which is queued; at/above it but not clearing
    `auto_act_threshold` (or merely `AMBIGUOUS`) → `MOD_QUEUE` (report only);
    `SCAM` clearing `auto_act_threshold` → `AUTO_ACT` with the guild's configured
-   action. If **safe mode** is on, an otherwise-auto action is downgraded to
-   report-only. One coordinator rule sits on top: a `SCAM` near match on the
-   guild's own list (`queued_for_review`) whose matched hash the same uploader
+   action. Since #87 an own-list `SCAM` or `AMBIGUOUS` match whose OCR/QR risk
+   finding clears `auto_act_threshold` (critical) is also `AUTO_ACT`, reason
+   `match_and_risk`; a high finding, a risk finding without an own-list match,
+   a global match and a member report still only queue. The detection worker
+   risk-scans every image whose hash result stays below the guild's
+   `mod_queue_threshold` (`shared/thresholds.queue_threshold`), not only
+   unmatched ones, and `merge_risk()` keeps the matched blocklist entry. If
+   **safe mode** is on, an otherwise-auto action is downgraded to
+   report-only. One coordinator rule sits on top: a `SCAM` or `AMBIGUOUS` near
+   match on the guild's own list (`queued_for_review`) whose matched hash the same uploader
    posted in `mod_spread_channels` distinct channels within
    `mod_spread_window_seconds` becomes `AUTO_ACT` with reason
    `spread_channels` (logged as `spread_escalated`). Not for global matches,

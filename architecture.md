@@ -211,7 +211,8 @@ Since [#78](https://github.com/rafs2006/optimus/pull/78), a near match is
 acted on when its spread across channels shows a scam run. After the policy, the
 coordinator counts, per uploader and matched blocklist entry, the distinct
 channels where a `SCAM` near match on the server's own list was queued for
-review (`queued_for_review`); since the follow-up to #85, an `AMBIGUOUS` own-list
+review (`queued_for_review`); since
+[#87](https://github.com/rafs2006/optimus/pull/87), an `AMBIGUOUS` own-list
 match counts too. When that entry reaches `mod_spread_channels`
 (`OPTIMUS_MOD_SPREAD_CHANNELS`, default 2, was 3; 0 turns it off) within
 `mod_spread_window_seconds` (`OPTIMUS_MOD_SPREAD_WINDOW_SECONDS`, default 600),
@@ -249,7 +250,8 @@ at or above the auto-action threshold); a weaker copy is stored so the next
 upload is an exact match. The confidence scale itself is unchanged, so no
 server's thresholds change meaning.
 
-The follow-up extends this to `AMBIGUOUS` ("maybe") matches. An `AMBIGUOUS`
+Since [#87](https://github.com/rafs2006/optimus/pull/87) this extends to
+`AMBIGUOUS` ("maybe") matches. An `AMBIGUOUS`
 confidence never passes about 0.33, so such a match on the server's own list
 was always dropped, and the OCR/QR risk scan skipped it because it only ran on
 images with no match at all. Now `own_list_match()` queues an `AMBIGUOUS`
@@ -391,7 +393,9 @@ the plan is versioned with the code.
   deployment; without it votes are kept, nothing is promoted, and
   `global_promotion_unsigned` is logged. Linked servers (#79) are the separate,
   owner-managed way to share a full list that does auto-act.
-- The spread-across-channels rule (#78) is on for every server by default and
+- The spread-across-channels rule (#78) is on for every server by default
+  (2 channels since #87, which also counts own-list `AMBIGUOUS` matches; the
+  bar may need tuning once the extra card volume is known) and
   set only per deployment (`OPTIMUS_MOD_SPREAD_CHANNELS`,
   `OPTIMUS_MOD_SPREAD_WINDOW_SECONDS`). Should servers get a `/config` switch
   or their own threshold?
@@ -459,3 +463,5 @@ the plan is versioned with the code.
 <!-- decision:rafs2006/optimus#84 --> Applied: the OCR/QR risk scan runs in a short-lived, resource-limited child process per unmatched image with an allowlisted environment and at most two concurrent scans per worker, so the service process never parses untrusted images with OpenCV itself; this bounds resources and is not an isolation boundary - from #84.
 
 <!-- decision:rafs2006/optimus#85 --> Applied: a `SCAM` match on the server's own blocklist is never dropped below `mod_queue_threshold` but always queued for review (other match sources keep the bar), and `/scamhash add` treats a copy as already caught only when the scanner would auto-act on it - from #85.
+
+<!-- decision:rafs2006/optimus#87 --> Applied: an own-list `AMBIGUOUS` match is queued for review like a `SCAM` one and counts for the spread rule (default now 2 channels), the OCR/QR risk scan runs on every image whose hash result alone stays below the server's queue bar, and an own-list match plus a critical risk finding auto-acts as `match_and_risk` - from #87.
