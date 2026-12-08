@@ -30,7 +30,7 @@ from optimus.contracts.events import (
     OcrFindings,
     VerdictEvent,
 )
-from optimus.core.config import Sensitivity, Settings, get_settings
+from optimus.core.config import Settings, get_settings
 from optimus.core.health import HealthServer
 from optimus.core.idempotency import IdempotencyGuard
 from optimus.core.logging import configure_logging, get_correlation_id, get_logger
@@ -42,10 +42,10 @@ from optimus.db.engine import (
     session_scope,
 )
 from optimus.db.models import Detection
-from optimus.db.repositories import DetectionRepository, GuildRepository, WhitelistRepository
+from optimus.db.repositories import DetectionRepository
 from optimus.hashing.decoder import DecodeLimits
+from optimus.services.detection.guild_settings import GuildSettings
 from optimus.services.detection.index import HashIndex, IndexManager
-from optimus.services.detection.matcher import WhitelistEntry
 from optimus.services.detection.swarm import SwarmCorrelator
 from optimus.services.detection.worker import DetectionResult, DetectionWorker
 
@@ -262,24 +262,7 @@ def build_service(
     async def global_index() -> HashIndex:
         return await index_manager.global_index()
 
-    async def whitelist(guild_id: int) -> list[WhitelistEntry]:
-        async with scope() as session:
-            rows = await WhitelistRepository(session, guild_id).list()
-            return [WhitelistEntry(phash=r.phash) for r in rows]
-
-    async def sensitivity(guild_id: int) -> Sensitivity:
-        async with scope() as session:
-            guild = await GuildRepository(session).get(guild_id)
-            if guild is None:
-                return settings.sensitivity_default
-            return Sensitivity(guild.sensitivity)
-
-    async def global_optin(guild_id: int) -> bool:
-        # Default False: an unconfigured guild is never matched against the
-        # shared global set — consuming it is strictly opt-in.
-        async with scope() as session:
-            guild = await GuildRepository(session).get(guild_id)
-            return bool(guild is not None and guild.optin_global_db)
+    guild_settings = GuildSettings(scope, settings)
 
     limits = DecodeLimits(
         cpu_seconds=settings.decode_cpu_seconds,
@@ -303,13 +286,14 @@ def build_service(
     worker = DetectionWorker(
         guild_index=guild_index,
         global_index=global_index,
-        whitelist=whitelist,
-        sensitivity=sensitivity,
+        whitelist=guild_settings.whitelist,
+        sensitivity=guild_settings.sensitivity,
         idempotency_acquire=guard.acquire,
-        global_optin=global_optin,
+        global_optin=guild_settings.global_optin,
         swarm=swarm,
         limits=limits,
         risk_scan=risk_scan,
+        queue_threshold=guild_settings.queue_threshold,
     )
     return DetectionService(settings, bus, worker, index_manager, scope)
 

@@ -27,7 +27,8 @@
     "boundary_already_banned": "pošiljalac je već banovan",
     "boundary_departed": "{action} preskočeno: pošiljalac je već napustio server",
     "boundary_unverified": "{action} preskočeno: nije moguće proveriti uloge pošiljaoca",
-    "spread_channels": "slično poklapanje objavljeno u {channels} kanala za {minutes} min"
+    "spread_channels": "slično poklapanje objavljeno u {channels} kanala za {minutes} min",
+    "match_and_risk": "poklapanje sa crnom listom + tekst prevare (OCR kritično)"
   },
   "command": {
     "no_permission": "Nemate dozvolu da koristite ovu komandu.",

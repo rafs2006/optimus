@@ -9,8 +9,8 @@
     "src/optimus/services/interactions/commands.py": 513,
     "src/optimus/services/interactions/handlers.py": 1794,
     "src/optimus/services/interactions/service.py": 1881,
-    "src/optimus/services/moderation/coordinator.py": 1101,
-    "src/optimus/services/moderation/service.py": 548,
+    "src/optimus/services/moderation/coordinator.py": 1082,
+    "src/optimus/services/moderation/service.py": 537,
     "src/optimus/shared/review.py": 533,
     "tests/integration/test_pipeline.py": 833,
     "tests/unit/test_coordinator.py": 752,
@@ -62,7 +62,7 @@
       "complexity": 11
     },
     "src/optimus/services/moderation/coordinator.py::ModerationCoordinator._spread_channels": {
-      "complexity": 12
+      "complexity": 11
     },
     "src/optimus/services/moderation/service.py::build_coordinator": {
       "complexity": 21,

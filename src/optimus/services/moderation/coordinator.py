@@ -18,22 +18,25 @@ from datetime import UTC, datetime, timedelta
 
 from prometheus_client import Counter
 
-from optimus.contracts.events import Action, OcrFindings, Verdict, VerdictEvent
+from optimus.contracts.events import Action, VerdictEvent
 from optimus.core.logging import get_logger
 from optimus.services.moderation.actions import ActionExecutor, ActionRequest
 from optimus.services.moderation.boundaries import BoundaryRefusal, TargetContext, check_target
 from optimus.services.moderation.policy import (
+    MATCH_AND_RISK,
     QUEUED_FOR_REVIEW,
+    SUSPECT_VERDICTS,
     Decision,
     PolicyOutcome,
     decide_event,
+    own_list_match,
 )
 from optimus.services.moderation.priority import (
     PriorityDispatcher,
     QueueFullError,
     classify_action,
 )
-from optimus.services.moderation.report_notes import Boundary, action_note
+from optimus.services.moderation.report_notes import Boundary, action_note, ocr_summary
 from optimus.services.moderation.settlement import (
     banned,
     followup_path,
@@ -51,29 +54,6 @@ from optimus.shared.permissions import PermissionProbe
 from optimus.shared.review import AUTO_ACTION_PREFIX, ReportData
 
 _log = get_logger(__name__)
-
-#: Discord embed field values cap at 1024 chars; leave headroom for the
-#: ellipsis marker when a hostile image OCRs into a wall of text.
-_OCR_SUMMARY_MAX = 1000
-
-
-def _ocr_summary(ocr: OcrFindings | None) -> str | None:
-    """Render OCR/QR risk findings into one review-card field value."""
-    if ocr is None:
-        return None
-    parts = [f"{ocr.risk_level} (score {ocr.risk_score})"]
-    if ocr.signals:
-        parts.append("signals: " + ", ".join(ocr.signals))
-    if ocr.lookalike_domains:
-        parts.append("lookalike: " + ", ".join(ocr.lookalike_domains))
-    if ocr.qr_urls:
-        # Wrap in backticks so Discord never auto-links a scam URL on the card.
-        parts.append("QR: " + ", ".join(f"`{url}`" for url in ocr.qr_urls))
-    summary = " | ".join(parts)
-    if len(summary) > _OCR_SUMMARY_MAX:
-        summary = summary[:_OCR_SUMMARY_MAX] + "…"
-    return summary
-
 
 ACTIONS_TAKEN = Counter(
     "optimus_moderation_actions_total",
@@ -387,6 +367,7 @@ class ModerationCoordinator:
             intended=intended,
             auto=auto,
             spread=spread,
+            corroborated=outcome.reason == MATCH_AND_RISK,
         )
         return result
 
@@ -396,20 +377,18 @@ class ModerationCoordinator:
         """Channels one near match was spread across, once that triggers action.
 
         Returns 0 unless the rule fires. Counts only what would otherwise ask a
-        moderator about this server's own list: a near match, not a global
-        match, a member report or a risk scan. Channels are counted per matched
-        blocklist entry, so it takes the same scam pasted around (#1561), not
-        assorted lookalikes. Never fires in safe mode or under a report-only
-        policy, and the privilege boundaries still apply to the action, so a
-        moderator posting in many channels is not banned.
+        moderator about this server's own list: a near or AMBIGUOUS match, not
+        a global match, a member report or a risk scan alone. Channels count
+        per matched blocklist entry, so it takes the same scam pasted around
+        (#1561), not assorted lookalikes. Never fires in safe mode or under a
+        report-only policy, and the privilege boundaries still apply to the
+        action, so a moderator posting in many channels is not banned.
         """
         if cfg.spread_channels <= 0 or outcome.reason != QUEUED_FOR_REVIEW:
             return 0
-        if event.verdict is not Verdict.SCAM or event.confirmed_by is not None:
+        if event.verdict not in SUSPECT_VERDICTS or event.confirmed_by is not None:
             return 0
-        if event.reported_by is not None or event.matched_source != "guild":
-            return 0
-        if not event.matched_hash_id or cfg.safe_mode:
+        if not own_list_match(event) or not event.matched_hash_id or cfg.safe_mode:
             return 0
         if cfg.configured_action in (Action.NONE, Action.REPORT_ONLY):
             return 0
@@ -628,6 +607,7 @@ class ModerationCoordinator:
         intended: Action | None = None,
         auto: bool = False,
         spread: int = 0,
+        corroborated: bool = False,
     ) -> None:
         if cfg.review_channel_id is None or detection_id is None:
             return
@@ -643,6 +623,7 @@ class ModerationCoordinator:
             intended=intended,
             spread=spread,
             spread_minutes=max(1, cfg.spread_window_seconds // 60),
+            corroborated=corroborated,
             swept=swept,
             cleared=cleanup.closed if cleanup is not None else 0,
         )
@@ -663,7 +644,7 @@ class ModerationCoordinator:
             # permission leaves it up too -- both are precisely the cards
             # a moderator has to eyeball before pressing Confirm.
             image_url=None if result.message_deleted else event.source_url,
-            ocr_summary=_ocr_summary(event.ocr),
+            ocr_summary=ocr_summary(event.ocr),
             problem=problem,
             partial=result.partial,
             locale=cfg.locale,
@@ -1079,7 +1060,7 @@ class ModerationCoordinator:
                     image_url=None,
                     problem=None,
                     partial=False,
-                    ocr_summary=_ocr_summary(event.ocr),
+                    ocr_summary=ocr_summary(event.ocr),
                     whitelist_removed=event.whitelist_removed,
                 )
             )

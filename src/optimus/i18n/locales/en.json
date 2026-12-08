@@ -27,7 +27,8 @@
     "boundary_already_banned": "the uploader was already banned",
     "boundary_departed": "{action} skipped: the uploader had already left",
     "boundary_unverified": "{action} skipped: could not verify the uploader's roles",
-    "spread_channels": "near match posted in {channels} channels within {minutes} min"
+    "spread_channels": "near match posted in {channels} channels within {minutes} min",
+    "match_and_risk": "blocklist match + scam text (OCR critical)"
   },
   "command": {
     "no_permission": "You do not have permission to use this command.",

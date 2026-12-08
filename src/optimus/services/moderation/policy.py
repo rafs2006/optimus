@@ -8,10 +8,12 @@ unit-testable.
 Two independent confidence thresholds are honoured:
 
 * ``mod_queue_threshold`` -- at/above this, a detection is surfaced to human
-  moderators (``Decision.MOD_QUEUE``). A SCAM match against the server's own
-  blocklist is surfaced even below it.
+  moderators (``Decision.MOD_QUEUE``). A match against the server's own
+  blocklist (SCAM or AMBIGUOUS) is surfaced even below it.
 * ``auto_act_threshold`` -- at/above this, the guild's configured action is
-  applied automatically (``Decision.AUTO_ACT``).
+  applied automatically (``Decision.AUTO_ACT``). A match against the server's
+  own blocklist whose OCR/QR risk finding is at/above it (critical) is acted
+  on too, whatever the hash confidence: two independent signals.
 
 ``auto_act_threshold`` must be >= ``mod_queue_threshold``; auto-action always
 implies the detection also clears the queue bar.
@@ -23,6 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from optimus.contracts.events import Action, Verdict, VerdictEvent
+from optimus.shared.matching import risk_confidence
 
 
 class Decision(StrEnum):
@@ -51,9 +54,11 @@ class PolicyInput:
     #: a review card; a local moderator's Confirm makes them enforceable.
     global_match: bool = False
     #: True for a hash match against this server's own blocklist (not a
-    #: member report or a risk scan). A SCAM verdict on it always reaches a
-    #: moderator, whatever its confidence: see :func:`decide`.
+    #: member report or a risk scan). A SCAM or AMBIGUOUS verdict on it always
+    #: reaches a moderator, whatever its confidence: see :func:`decide`.
     own_list_match: bool = False
+    #: Confidence of the image's OCR/QR risk finding (0.0 for none).
+    risk_confidence: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,13 +70,21 @@ class PolicyOutcome:
     reason: str
 
 
+#: Reason for an own-list match acted on because its risk finding clears the
+#: auto-act bar. The card says so, since the hash confidence shown is lower.
+MATCH_AND_RISK = "match_and_risk"
+
 #: Reason for a near match that clears the queue bar but not the auto-act bar.
 #: The coordinator's spread-across-channels rule keys on it, so it is shared.
 QUEUED_FOR_REVIEW = "queued_for_review"
 
 
+#: Verdicts the policy can queue or act on; the rest are dropped.
+SUSPECT_VERDICTS = (Verdict.SCAM, Verdict.AMBIGUOUS)
+
+
 def _decidable(verdict: Verdict) -> bool:
-    return verdict in (Verdict.SCAM, Verdict.AMBIGUOUS)
+    return verdict in SUSPECT_VERDICTS
 
 
 def decide(inp: PolicyInput) -> PolicyOutcome:
@@ -84,11 +97,11 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
 
     # Confidence falls from 1.0 at distance 0 to 0 at the edge of the
     # ambiguous band, so a hash inside the match threshold can score as low
-    # as ~0.25. A SCAM match against this server's own list is never
-    # dropped: it gets a card, and the spread rule can act on it (an edited
-    # copy of a listed scam).
-    own_scam = inp.own_list_match and inp.verdict is Verdict.SCAM
-    if inp.confidence < inp.mod_queue_threshold and not own_scam:
+    # as ~0.25 and an AMBIGUOUS one never reaches ~0.33. A match against
+    # this server's own list is never dropped, SCAM or AMBIGUOUS: it gets a
+    # card, and the spread rule can act on it (an edited copy of a listed
+    # scam). AMBIGUOUS never auto-acts on its own (see ``auto`` below).
+    if inp.confidence < inp.mod_queue_threshold and not inp.own_list_match:
         return PolicyOutcome(Decision.NONE, Action.NONE, "below_queue_threshold")
 
     # Zero trust across communities: a hash promoted by *other* servers'
@@ -98,9 +111,12 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
     if inp.global_match:
         return PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "global_match_review_only")
 
-    # At/above the queue bar. Decide whether it also clears the auto-act bar.
+    # At/above the queue bar. Decide whether it also clears the auto-act bar:
+    # a strong SCAM match, or an own-list match (SCAM or AMBIGUOUS) whose risk
+    # finding clears it -- a listed lookalike that also reads as phishing.
     auto = inp.confidence >= inp.auto_act_threshold and inp.verdict is Verdict.SCAM
-    if not auto:
+    corroborated = inp.own_list_match and inp.risk_confidence >= inp.auto_act_threshold
+    if not (auto or corroborated):
         return PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, QUEUED_FOR_REVIEW)
 
     if inp.safe_mode:
@@ -109,7 +125,8 @@ def decide(inp: PolicyInput) -> PolicyOutcome:
     if inp.configured_action in (Action.NONE, Action.REPORT_ONLY):
         return PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "policy_report_only")
 
-    return PolicyOutcome(Decision.AUTO_ACT, inp.configured_action, "auto_act")
+    reason = "auto_act" if auto else MATCH_AND_RISK
+    return PolicyOutcome(Decision.AUTO_ACT, inp.configured_action, reason)
 
 
 def own_list_match(event: VerdictEvent) -> bool:
@@ -140,5 +157,6 @@ def decide_event(
             safe_mode=safe_mode,
             global_match=event.matched_source == "global",
             own_list_match=own_list_match(event),
+            risk_confidence=risk_confidence(event.ocr),
         )
     )

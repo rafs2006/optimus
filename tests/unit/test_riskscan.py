@@ -234,7 +234,7 @@ async def test_worker_scanner_none_result_unchanged() -> None:
 
 
 def test_ocr_summary_rendering() -> None:
-    from optimus.services.moderation.coordinator import _ocr_summary
+    from optimus.services.moderation.report_notes import ocr_summary as _ocr_summary
 
     assert _ocr_summary(None) is None
     findings = OcrFindings(
@@ -253,7 +253,8 @@ def test_ocr_summary_rendering() -> None:
 
 
 def test_ocr_summary_truncated() -> None:
-    from optimus.services.moderation.coordinator import _OCR_SUMMARY_MAX, _ocr_summary
+    from optimus.services.moderation.report_notes import OCR_SUMMARY_MAX as _OCR_SUMMARY_MAX
+    from optimus.services.moderation.report_notes import ocr_summary as _ocr_summary
 
     findings = OcrFindings(
         risk_level="high",

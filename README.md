@@ -138,7 +138,8 @@ is measured against a fixture corpus — see
 [docs/detection-eval.md](docs/detection-eval.md).
 
 Hashes only catch images that have been seen before, so images with **no hash
-match** get a second look: an **OCR + QR risk scan** reads the text out of the
+match**, or a match too weak to reach a moderator on its own, get a second
+look: an **OCR + QR risk scan** reads the text out of the
 image (Tesseract), decodes QR codes (decode only — payloads are never fetched),
 repairs defanged URLs (`hxxps://`, `perplexity[.]com`), flags lookalikes of
 official AI-company domains, and scores phishing signals (credential harvesting,

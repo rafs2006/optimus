@@ -60,7 +60,7 @@ Authoritative version with tables, subjects, and stream config lives at
   poison and counted, not retried.
 - **Fail-closed safety**: any image the sandboxed decoder can't handle within
   its CPU / memory / pixel / frame / wall-time limits yields a `NON_DECISION`.
-- **Bounded risk scan**: since #84 the OCR/QR scan of an unmatched image runs
+- **Bounded risk scan**: since #84 the OCR/QR scan of an image runs
   in a short-lived child process per image under CPU, address-space, file-size
   and core limits, a wall timeout of the OCR budget plus 30 s, and an
   allowlisted environment with no `OPTIMUS_*` settings; at most two run at once
@@ -211,8 +211,9 @@ Since [#78](https://github.com/rafs2006/optimus/pull/78), a near match is
 acted on when its spread across channels shows a scam run. After the policy, the
 coordinator counts, per uploader and matched blocklist entry, the distinct
 channels where a `SCAM` near match on the server's own list was queued for
-review (`queued_for_review`). When that entry reaches `mod_spread_channels`
-(`OPTIMUS_MOD_SPREAD_CHANNELS`, default 3; 0 turns it off) within
+review (`queued_for_review`); since the follow-up to #85, an `AMBIGUOUS` own-list
+match counts too. When that entry reaches `mod_spread_channels`
+(`OPTIMUS_MOD_SPREAD_CHANNELS`, default 2, was 3; 0 turns it off) within
 `mod_spread_window_seconds` (`OPTIMUS_MOD_SPREAD_WINDOW_SECONDS`, default 600),
 the decision becomes `AUTO_ACT` with the configured `action_policy` (reason
 `spread_channels`, log `spread_escalated`) and follows the normal strong-match
@@ -240,13 +241,37 @@ and was dropped as `below_queue_threshold` with no card, delete or ban. The
 policy (`decide_event()` and `own_list_match()` now live in `policy.py`, which
 owns how far each match source is trusted) queues such a match as
 `queued_for_review` whatever its confidence, so it gets a card and the spread
-rule can act on it; settlement's `flagged` counts it the same way. Ambiguous
-matches, global matches, member reports and risk-scan findings keep the queue
-bar, so zero trust on the shared list is unchanged. `/scamhash add` reports an
-image as "already caught" only when the scanner would act on the copy by itself
-(`SCAM` at or above the auto-action threshold); a weaker copy is stored so the
-next upload is an exact match. The confidence scale itself is unchanged, so no
+rule can act on it; settlement's `flagged` counts it the same way. Global
+matches, member reports and risk-scan findings keep the queue bar, so zero
+trust on the shared list is unchanged. `/scamhash add` reports an image as
+"already caught" only when the scanner would act on the copy by itself (`SCAM`
+at or above the auto-action threshold); a weaker copy is stored so the next
+upload is an exact match. The confidence scale itself is unchanged, so no
 server's thresholds change meaning.
+
+The follow-up extends this to `AMBIGUOUS` ("maybe") matches. An `AMBIGUOUS`
+confidence never passes about 0.33, so such a match on the server's own list
+was always dropped, and the OCR/QR risk scan skipped it because it only ran on
+images with no match at all. Now `own_list_match()` queues an `AMBIGUOUS`
+own-list match whatever its confidence (it still never auto-acts on its own),
+the spread rule counts it, and the detection worker risk-scans every image
+whose hash result alone would not reach a moderator: no match, or a match below
+the server's `mod_queue_threshold` (read per server through
+`shared/thresholds.queue_threshold`, the same clamp the moderation service
+uses). A match at or above that bar, or a whitelisted image, skips the scan. A
+high or critical finding (`merge_risk()` in `worker.py`) leaves a `SCAM` match's
+verdict and confidence as they are and adds the evidence to the card; anything
+else becomes `AMBIGUOUS` at 0.75 or 0.9 (`shared/matching.RISK_CONFIDENCE`, or
+an `AMBIGUOUS` match's own higher confidence) and keeps the matched blocklist
+entry, so it still counts for the spread rule. The policy then treats the two
+signals together: an own-list match (`SCAM` or `AMBIGUOUS`) whose risk finding
+is at or above the auto-action threshold (critical, 0.9 against the default
+0.85) is `AUTO_ACT` with the configured `action_policy`, reason
+`match_and_risk`. The card keeps the real hash score and adds `blocklist match
++ scam text (OCR critical)`. A high finding, a risk finding without an own-list
+match, a global match and a member report still only ask a moderator; safe
+mode, `report_only`/`none` and the privilege boundaries apply as for any
+strong match.
 
 Since [#69](https://github.com/rafs2006/optimus/pull/69), the whitelist is
 visible and correctable through `/scamhash whitelist` and

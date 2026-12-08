@@ -129,6 +129,28 @@ def test_own_list_scam_below_queue_threshold_still_reaches_a_moderator() -> None
     assert out == PolicyOutcome(Decision.MOD_QUEUE, Action.REPORT_ONLY, "queued_for_review")
 
 
-def test_own_list_ambiguous_below_queue_threshold_stays_silent() -> None:
+def test_own_list_ambiguous_below_queue_threshold_is_queued() -> None:
     out = decide(_inp(verdict=Verdict.AMBIGUOUS, confidence=0.2, own_list_match=True))
-    assert out.decision is Decision.NONE
+    assert out.decision is Decision.MOD_QUEUE
+    assert out.action is Action.REPORT_ONLY
+
+
+def test_own_list_ambiguous_never_auto_acts() -> None:
+    out = decide(_inp(verdict=Verdict.AMBIGUOUS, confidence=0.99, own_list_match=True))
+    assert out.decision is Decision.MOD_QUEUE
+
+
+def test_own_list_match_with_a_critical_risk_finding_auto_acts() -> None:
+    for verdict, confidence in ((Verdict.SCAM, 0.3), (Verdict.AMBIGUOUS, 0.9)):
+        out = decide(
+            _inp(verdict=verdict, confidence=confidence, own_list_match=True, risk_confidence=0.9)
+        )
+        assert out.decision is Decision.AUTO_ACT
+        assert out.reason == "match_and_risk"
+
+
+def test_a_high_risk_finding_or_no_own_list_match_does_not_auto_act() -> None:
+    high = _inp(verdict=Verdict.SCAM, confidence=0.3, own_list_match=True, risk_confidence=0.75)
+    assert decide(high).decision is Decision.MOD_QUEUE
+    hashless = _inp(verdict=Verdict.AMBIGUOUS, confidence=0.9, risk_confidence=0.9)
+    assert decide(hashless).decision is Decision.MOD_QUEUE
