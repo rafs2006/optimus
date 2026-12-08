@@ -38,12 +38,6 @@ async def review_reply(
         "author_id": author_id,
         "action": policy,
     }
-    if ctx.options.get("author_is_bot"):
-        # The verdict was submitted against the message's author, and that is
-        # a bot or app -- typically a reporting app's copy of the scam image,
-        # not the scammer's post. The hash is stored, so new copies are
-        # caught; the moderator still has to act on the person.
-        return ("command.reviewmsg_result_bot_author", params)
     if bool(config.get("safe_mode", False)):
         return ("command.reviewmsg_result_safe_mode", params)
     if policy in ("none", "report_only"):
@@ -60,6 +54,13 @@ async def review_reply(
     if blocked is not None:
         params["problem"] = blocked
         return ("command.reviewmsg_result_blocked", params)
+    if ctx.options.get("author_is_bot"):
+        # Enforcement will run, against the message's author -- and that is a
+        # bot or app, typically a reporting app's copy of the scam image, not
+        # the scammer's post. Checked only now: under safe mode, a
+        # non-acting policy or a blocked permission nothing is aimed at the
+        # bot, and those replies already say what happens.
+        return ("command.reviewmsg_result_bot_author", params)
     if review_channel is None:
         return ("command.reviewmsg_result_submitted_no_channel", params)
     params["review_channel"] = review_channel

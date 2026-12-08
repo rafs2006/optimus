@@ -42,7 +42,7 @@ from optimus.shared.review import (
     decided_note,
     merge_reports,
 )
-from tests.unit.test_interactions_handlers import MANAGE, MOD, FakeDeps, _review_ctx
+from tests.unit.interaction_fakes import MANAGE, MOD, FakeDeps, review_ctx
 
 MOD_A = 7001
 MOD_B = 7002
@@ -136,7 +136,7 @@ async def test_confirm_scam_with_nothing_whitelisted_sends_zero() -> None:
 async def test_review_as_scam_lifts_covering_entries() -> None:
     deps = FakeDeps(attachment_outcomes={1: f"{0x5A5A:016x}"})
     await _wl(deps, 0x5A5A)
-    await handle_command(_review_ctx(attachments=[(1, "https://x/1.png")]), deps)
+    await handle_command(review_ctx(attachments=[(1, "https://x/1.png")]), deps)
     assert deps.whitelisted == []
     assert deps.whitelist_removed_sent == [1]
 

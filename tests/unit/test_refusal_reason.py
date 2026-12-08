@@ -20,14 +20,20 @@ from optimus.services.interactions.review_target import review_options
 from optimus.services.interactions.service import render
 from optimus.services.moderation.report_notes import Boundary, refused
 from optimus.shared.review import ReportData
-from tests.unit.test_coordinator import _build, _cfg, _event, _FakeRest, _target
-from tests.unit.test_interactions_handlers import FakeDeps, _review_ctx
+from tests.unit.coordinator_fakes import (
+    FakeRest,
+    make_cfg,
+    make_coordinator,
+    make_event,
+    make_target,
+)
+from tests.unit.interaction_fakes import FakeDeps, review_ctx
 
 _CASES = [
-    (_target(guild_owner_id=42), "guild_owner", "the uploader owns this server"),
-    (_target(is_administrator=True), "administrator", "the uploader is an administrator"),
-    (_target(top_role_position=5), "role_hierarchy", "at or above Optimus's"),
-    (_target(user_id=999), "self", "the message is Optimus's own"),
+    (make_target(guild_owner_id=42), "guild_owner", "the uploader owns this server"),
+    (make_target(is_administrator=True), "administrator", "the uploader is an administrator"),
+    (make_target(top_role_position=5), "role_hierarchy", "at or above Optimus's"),
+    (make_target(user_id=999), "self", "the message is Optimus's own"),
 ]
 
 
@@ -36,16 +42,16 @@ async def test_refused_ban_is_explained_on_the_card_and_logged(
     target: object, reason: str, text: str
 ) -> None:
     reports: list[ReportData] = []
-    coord = _build(
-        rest=_FakeRest(),
+    coord = make_coordinator(
+        rest=FakeRest(),
         redis=fakeredis.aioredis.FakeRedis(decode_responses=True),
-        cfg=_cfg(),
+        cfg=make_cfg(),
         target=target,  # type: ignore[arg-type]
         reports=reports,
         audits=[],
     )
     with capture_logs() as logs:
-        result = await coord.handle_verdict(_event())
+        result = await coord.handle_verdict(make_event())
 
     assert result.action is Action.REPORT_ONLY
     (card,) = reports
@@ -59,15 +65,15 @@ async def test_refused_ban_is_explained_on_the_card_and_logged(
 
 def test_an_unknown_refusal_still_logs_but_adds_no_note() -> None:
     with capture_logs() as logs:
-        assert refused(_event(), "something_new", Action.DELETE_BAN) is None
+        assert refused(make_event(), "something_new", Action.DELETE_BAN) is None
     assert [e["reason"] for e in logs] == ["something_new"]
-    assert refused(_event(), "self", Action.DELETE_BAN) is Boundary.REFUSED_SELF
+    assert refused(make_event(), "self", Action.DELETE_BAN) is Boundary.REFUSED_SELF
 
 
 @pytest.mark.asyncio
 async def test_review_of_a_bot_message_warns_that_the_action_hits_the_bot() -> None:
     deps = FakeDeps(config={"action_policy": "delete_ban", "review_channel": 5})
-    ctx = _review_ctx(author_id=1234)
+    ctx = review_ctx(author_id=1234)
     ctx.options["author_is_bot"] = True
 
     resp = await handle_command(ctx, deps)
@@ -80,10 +86,42 @@ async def test_review_of_a_bot_message_warns_that_the_action_hits_the_bot() -> N
     assert "is a bot or app" in render(resp, "en")
 
 
+@pytest.mark.parametrize(
+    ("config", "key"),
+    [
+        ({"action_policy": "report_only"}, "command.reviewmsg_result_report_only"),
+        ({"action_policy": "none"}, "command.reviewmsg_result_report_only"),
+        (
+            {"action_policy": "delete_ban", "safe_mode": True},
+            "command.reviewmsg_result_safe_mode",
+        ),
+    ],
+)
+async def test_bot_warning_is_not_shown_when_nothing_is_enforced(
+    config: dict[str, object], key: str
+) -> None:
+    """Under report-only, none or safe mode nothing is aimed at the bot."""
+    deps = FakeDeps(config=config)
+    ctx = review_ctx()
+    ctx.options["author_is_bot"] = True
+    resp = await handle_command(ctx, deps)
+    assert resp.i18n_key == key
+    assert len(deps.confirmed_scams) == 1
+
+
+async def test_a_blocked_permission_outranks_the_bot_warning() -> None:
+    """Nothing will run, so the fix the moderator needs comes first."""
+    deps = FakeDeps(config={"action_policy": "delete_ban"}, enforcement_blocked="no Ban Members")
+    ctx = review_ctx()
+    ctx.options["author_is_bot"] = True
+    resp = await handle_command(ctx, deps)
+    assert resp.i18n_key == "command.reviewmsg_result_blocked"
+
+
 @pytest.mark.asyncio
 async def test_review_of_a_person_keeps_the_normal_reply() -> None:
     deps = FakeDeps(config={"action_policy": "delete_ban", "review_channel": 5})
-    ctx = _review_ctx()
+    ctx = review_ctx()
     ctx.options["author_is_bot"] = False
     resp = await handle_command(ctx, deps)
     assert resp.i18n_key == "command.reviewmsg_result_submitted"

@@ -13,11 +13,11 @@
     "src/optimus/services/moderation/service.py": 537,
     "src/optimus/shared/review.py": 533,
     "tests/integration/test_pipeline.py": 833,
-    "tests/unit/test_coordinator.py": 752,
+    "tests/unit/test_coordinator.py": 634,
     "tests/unit/test_core.py": 617,
     "tests/unit/test_detection.py": 521,
     "tests/unit/test_grouped_review_cards.py": 570,
-    "tests/unit/test_interactions_handlers.py": 2456,
+    "tests/unit/test_interactions_handlers.py": 1997,
     "tests/unit/test_moderation_actions.py": 528
   },
   "functions": {

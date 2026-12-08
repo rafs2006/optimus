@@ -159,7 +159,9 @@ Notes on cards:
 - **Review as scam on a bot's message.** The action is aimed at the
   message's author, so on a copy posted by a bot or app (a reporting app,
   for example) it is aimed at that bot, not at the scammer. The image is
-  still added to the blocklist, and the reply says so. To act on the
+  still added to the blocklist. When the policy would act, the reply warns
+  about this; under safe mode or `report_only` it just says nothing was
+  actioned. To act on the
   scammer, run *Review as scam* on their own post, or ban them by hand.
 - After **Confirm scam**, the folded card also shows what enforcement did
   (`Action: …`). Cards from `/scamhash review` are posted already folded,
