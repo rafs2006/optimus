@@ -260,10 +260,18 @@ the server's `mod_queue_threshold` (read per server through
 `shared/thresholds.queue_threshold`, the same clamp the moderation service
 uses). A match at or above that bar, or a whitelisted image, skips the scan. A
 high or critical finding (`merge_risk()` in `worker.py`) leaves a `SCAM` match's
-verdict and confidence as they are and adds the evidence to the card, so OCR
-can never lift a match over the auto-action threshold; anything else becomes
-`AMBIGUOUS` at 0.75 or 0.9 (or an `AMBIGUOUS` match's own higher confidence)
-and keeps the matched blocklist entry, so it still counts for the spread rule.
+verdict and confidence as they are and adds the evidence to the card; anything
+else becomes `AMBIGUOUS` at 0.75 or 0.9 (`shared/matching.RISK_CONFIDENCE`, or
+an `AMBIGUOUS` match's own higher confidence) and keeps the matched blocklist
+entry, so it still counts for the spread rule. The policy then treats the two
+signals together: an own-list match (`SCAM` or `AMBIGUOUS`) whose risk finding
+is at or above the auto-action threshold (critical, 0.9 against the default
+0.85) is `AUTO_ACT` with the configured `action_policy`, reason
+`match_and_risk`. The card keeps the real hash score and adds `blocklist match
++ scam text (OCR critical)`. A high finding, a risk finding without an own-list
+match, a global match and a member report still only ask a moderator; safe
+mode, `report_only`/`none` and the privilege boundaries apply as for any
+strong match.
 
 Since [#69](https://github.com/rafs2006/optimus/pull/69), the whitelist is
 visible and correctable through `/scamhash whitelist` and

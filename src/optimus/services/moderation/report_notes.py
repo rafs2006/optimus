@@ -10,11 +10,33 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from optimus.contracts.events import Action
+from optimus.contracts.events import Action, OcrFindings
 from optimus.i18n import translate
 from optimus.services.moderation.settlement import banned
 from optimus.services.moderation.sweep import SweepOutcome
 from optimus.shared.outcomes import ActionResult
+
+#: Discord embed field values cap at 1024 chars; leave headroom for the
+#: ellipsis marker when a hostile image OCRs into a wall of text.
+OCR_SUMMARY_MAX = 1000
+
+
+def ocr_summary(ocr: OcrFindings | None) -> str | None:
+    """Render OCR/QR risk findings into one review-card field value."""
+    if ocr is None:
+        return None
+    parts = [f"{ocr.risk_level} (score {ocr.risk_score})"]
+    if ocr.signals:
+        parts.append("signals: " + ", ".join(ocr.signals))
+    if ocr.lookalike_domains:
+        parts.append("lookalike: " + ", ".join(ocr.lookalike_domains))
+    if ocr.qr_urls:
+        # Wrap in backticks so Discord never auto-links a scam URL on the card.
+        parts.append("QR: " + ", ".join(f"`{url}`" for url in ocr.qr_urls))
+    summary = " | ".join(parts)
+    if len(summary) > OCR_SUMMARY_MAX:
+        summary = summary[:OCR_SUMMARY_MAX] + "…"
+    return summary
 
 
 class Boundary(StrEnum):
@@ -39,6 +61,7 @@ def action_note(
     intended: Action | None = None,
     spread: int = 0,
     spread_minutes: int = 1,
+    corroborated: bool = False,
     swept: SweepOutcome | None = None,
     cleared: int = 0,
 ) -> str:
@@ -60,6 +83,10 @@ def action_note(
         # is unchanged, so without this it reads like the bar was ignored.
         why = translate("report.spread_channels", locale, channels=spread, minutes=spread_minutes)
         note = f"{note} — {why}"
+    if corroborated:
+        # Same reason as the spread note: the hash score shown is below the
+        # auto-act bar, so say it was the match and the scan together.
+        note = f"{note} — {translate('report.match_and_risk', locale)}"
     if swept is not None and swept.touched:
         # Make the cross-channel cleanup visible to moderators: without it
         # the card reports one deletion while the sweep quietly removed a

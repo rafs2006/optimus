@@ -37,6 +37,7 @@ from optimus.services.detection.matcher import (
     match,
 )
 from optimus.services.detection.swarm import SwarmCorrelator
+from optimus.shared.matching import risk_confidence
 
 _log = get_logger(__name__)
 
@@ -320,8 +321,9 @@ class DetectionWorker:
 def merge_risk(outcome: MatchOutcome, findings: OcrFindings) -> MatchOutcome:
     """Combine a high/critical risk-scan finding with the hash outcome.
 
-    A SCAM match keeps its verdict and its hash confidence: the finding only
-    adds to the card, so OCR can never lift a match over the auto-act bar.
+    A SCAM match keeps its verdict and its hash confidence; the finding goes
+    on the card, and the policy reads it from there (an own-list match with a
+    finding at or above the auto-act bar is acted on, see ``policy.decide``).
     Anything else becomes AMBIGUOUS at 0.75 (high) or 0.9 (critical) --
     queued, never auto-acted on -- or at an AMBIGUOUS match's own confidence
     if that is higher, and keeps the matched blocklist entry, so a lookalike
@@ -330,7 +332,7 @@ def merge_risk(outcome: MatchOutcome, findings: OcrFindings) -> MatchOutcome:
     """
     if outcome.verdict is Verdict.SCAM:
         return outcome
-    risk = 0.9 if findings.risk_level == "critical" else 0.75
+    risk = risk_confidence(findings)
     if outcome.verdict is Verdict.AMBIGUOUS:
         risk = max(risk, outcome.confidence)
     return MatchOutcome(

@@ -35,13 +35,8 @@ def _h(**kw: Any) -> _Harness:
 
 
 def _maybe(message_id: int, channel_id: int = 2, **kw: Any) -> Any:
-    return _event(
-        message_id=message_id,
-        channel_id=channel_id,
-        verdict=Verdict.AMBIGUOUS,
-        confidence=MAYBE,
-        **kw,
-    )
+    kw.setdefault("confidence", MAYBE)
+    return _event(message_id=message_id, channel_id=channel_id, verdict=Verdict.AMBIGUOUS, **kw)
 
 
 # --- moderation: card and spread ---------------------------------------------
@@ -163,3 +158,62 @@ def test_merge_risk_never_carries_a_clean_certainty() -> None:
     assert merge_risk(clean, findings).confidence == 0.75
     strong_maybe = _own(Verdict.AMBIGUOUS, 0.8)
     assert merge_risk(strong_maybe, findings).confidence == 0.8
+
+
+# --- match + critical risk finding: act like a strong match -------------------
+
+
+def _critical() -> OcrFindings:
+    return OcrFindings(risk_level="critical", risk_score=9, signals=["claim"])
+
+
+async def test_a_weak_scam_match_with_critical_text_is_banned() -> None:
+    h = _h(spread_channels=0)
+    result = await h.coord.handle_verdict(_event(message_id=10, confidence=0.33, ocr=_critical()))
+    assert h.rest.calls.count("ban_member") == 1
+    assert result.success
+    (card,) = h.reports
+    assert card.auto_handled
+    assert card.confidence == 0.33  # the real hash score stays on the card
+    assert "blocklist match + scam text" in card.action_taken
+
+
+async def test_a_maybe_match_with_critical_text_is_banned() -> None:
+    h = _h(spread_channels=0)
+    await h.coord.handle_verdict(_maybe(10, confidence=0.9, ocr=_critical()))
+    assert h.rest.calls.count("ban_member") == 1
+
+
+async def test_high_text_on_a_match_only_asks_a_moderator() -> None:
+    h = _h(spread_channels=0)
+    high = OcrFindings(risk_level="high", risk_score=5, signals=["claim"])
+    result = await h.coord.handle_verdict(_event(message_id=10, confidence=0.33, ocr=high))
+    assert result.action is Action.REPORT_ONLY
+    assert "ban_member" not in h.rest.calls
+
+
+async def test_critical_text_without_an_own_list_match_never_bans() -> None:
+    h = _h(spread_channels=0)
+    for event in (
+        _event(message_id=10, confidence=0.9, ocr=_critical(), matched_source="global"),
+        _event(
+            message_id=11,
+            verdict=Verdict.AMBIGUOUS,
+            confidence=0.9,
+            ocr=_critical(),
+            matched_source=None,
+            matched_hash_id=None,
+        ),
+    ):
+        await h.coord.handle_verdict(event)
+    assert "ban_member" not in h.rest.calls
+
+
+async def test_match_and_critical_text_respects_report_only_and_safe_mode() -> None:
+    for kw in ({"action": Action.REPORT_ONLY}, {"safe_mode": True}):
+        h = _h(spread_channels=0, **kw)
+        result = await h.coord.handle_verdict(
+            _event(message_id=10, confidence=0.33, ocr=_critical())
+        )
+        assert result.action is Action.REPORT_ONLY
+        assert "ban_member" not in h.rest.calls

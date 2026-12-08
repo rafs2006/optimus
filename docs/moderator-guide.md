@@ -124,6 +124,15 @@ Notes on cards:
   with `OPTIMUS_MOD_SPREAD_CHANNELS` (0 turns it off) and
   `OPTIMUS_MOD_SPREAD_WINDOW_SECONDS`.
 
+  **A blocklist match with scam text.** When an image matches this server's
+  own list, even weakly, and the OCR/QR risk scan rates its text or QR code
+  **critical**, the bot applies your `action_policy` to it as if the match
+  were strong. The card keeps the real match score and says `blocklist match
+  + scam text (OCR critical)`. A **high** finding, or a critical finding on
+  an image that is not on your list, still only asks a moderator. Safe mode
+  and `report_only` turn it off; moderators and admins are never banned by
+  it.
+
   Everything else that needs a person keeps a full, open card: a global-only
   match, a near match below `auto_act_threshold`, safe mode, a member report,
   a punishment refused by the role hierarchy, or a missing permission. The
