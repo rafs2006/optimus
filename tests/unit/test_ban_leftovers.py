@@ -24,7 +24,7 @@ from optimus.services.interactions.handlers import InteractionContext
 from optimus.services.interactions.review_buttons import handle_review_button
 from optimus.services.interactions.service import DbDeps
 from optimus.services.moderation.rest_adapter import HikariRestActions
-from optimus.shared.leftovers import LeftoverCleanup, created_at, with_delete
+from optimus.shared.leftovers import LeftoverCleanup, LeftoverOutcome, created_at, with_delete
 from optimus.shared.review import ParsedCustomId, ReviewAction
 from tests.unit.interaction_fakes import ADMIN, FakeDeps
 from tests.unit.test_departed_ban_auto_close import _departed, _DiscordError, _event, _Harness
@@ -69,9 +69,9 @@ class _Deletes:
         self.calls: list[tuple[int, int, int]] = []
         self.gone = gone or set()
 
-    async def __call__(self, guild_id: int, channel_id: int, message_id: int) -> bool:
+    async def __call__(self, guild_id: int, channel_id: int, message_id: int) -> LeftoverOutcome:
         self.calls.append((guild_id, channel_id, message_id))
-        return message_id not in self.gone
+        return LeftoverOutcome.GONE if message_id in self.gone else LeftoverOutcome.DELETED
 
 
 def test_snowflake_round_trip() -> None:
@@ -144,7 +144,7 @@ async def test_deletes_per_ban_are_capped() -> None:
 
 
 async def test_one_cleanup_per_user_at_a_time_and_a_failing_delete_is_contained() -> None:
-    async def boom(*_a: int) -> bool:
+    async def boom(*_a: int) -> LeftoverOutcome:
         raise RuntimeError("rest down")
 
     cleanup, _ = _cleanup(_trail((OTHER_CHANNEL, DOT)), boom)
@@ -153,6 +153,31 @@ async def test_one_cleanup_per_user_at_a_time_and_a_failing_delete_is_contained(
     assert first is not None and await first == 0
     await asyncio.sleep(0)  # done callbacks run
     assert cleanup.schedule(GUILD, UPLOADER, purge_seconds=60) is not None
+
+
+async def test_a_failed_delete_is_retried_on_the_next_pass_and_not_capped() -> None:
+    outcomes = [LeftoverOutcome.FAILED, LeftoverOutcome.DELETED]
+    calls: list[int] = []
+
+    async def flaky(_g: int, _c: int, message_id: int) -> LeftoverOutcome:
+        calls.append(message_id)
+        return outcomes.pop(0)
+
+    cleanup, _ = _cleanup(_trail((OTHER_CHANNEL, DOT)), flaky, max_deletes=1)
+    assert await cleanup.run(GUILD, UPLOADER, 3600, frozenset(), None) == 1
+    assert calls == [DOT, DOT]  # the failure used no part of the cap of 1
+
+
+async def test_aclose_cancels_waiting_cleanups() -> None:
+    async def forever(_delay: float) -> None:
+        await asyncio.Event().wait()
+
+    cleanup = LeftoverCleanup(_trail((OTHER_CHANNEL, DOT)), _Deletes(), sleep=forever)
+    task = cleanup.schedule(GUILD, UPLOADER, purge_seconds=60)
+    await asyncio.sleep(0)  # let it reach the wait
+    await cleanup.aclose()
+    assert task is not None and task.cancelled()
+    assert not cleanup._tasks
 
 
 async def test_without_a_delete_nothing_is_scheduled() -> None:
@@ -288,7 +313,41 @@ async def test_gone_leftovers_never_open_the_shared_circuit_breaker() -> None:
     breaker = CircuitBreaker(failure_threshold=5, recovery_time=999.0)
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
     ex = _executor(rest, redis=redis, capacity=50.0, breaker=breaker)
+    before = _leftover_metric("gone")
     for message in range(1, 9):  # more 404s than the breaker's threshold
-        assert await ex.delete_leftover(GUILD, OTHER_CHANNEL, message) is False
+        assert await ex.delete_leftover(GUILD, OTHER_CHANNEL, message) is LeftoverOutcome.GONE
     assert breaker.state is CircuitState.CLOSED
+    assert _leftover_metric("gone") == before + 8
+    rest.delete_message_strict.side_effect = _DiscordError(10003, status=404)  # type: ignore[attr-defined]
+    assert await ex.delete_leftover(GUILD, OTHER_CHANNEL, 9) is LeftoverOutcome.GONE  # channel gone
     assert (await ex.execute(_req(key="after"))).success  # the next ban still runs
+
+
+def _leftover_metric(outcome: str) -> float:
+    from prometheus_client import REGISTRY
+
+    value = REGISTRY.get_sample_value("optimus_ban_leftovers_total", {"outcome": outcome})
+    return value or 0.0
+
+
+async def test_without_a_token_a_leftover_fails_at_once_and_never_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fakeredis
+
+    from optimus.services.moderation import actions
+    from tests.unit.test_moderation_actions import _executor, _FakeRest
+
+    async def no_waiting(_delay: float) -> None:
+        raise AssertionError("a leftover delete must never wait for a token")
+
+    rest = _FakeRest()
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    ex = _executor(rest, redis=redis, capacity=1.0)
+    ex._rate_wait = 30.0  # enforcement would wait this long; the cleanup must not
+    assert await ex.delete_leftover(GUILD, OTHER_CHANNEL, 1) is LeftoverOutcome.DELETED
+    monkeypatch.setattr(actions.asyncio, "sleep", no_waiting)
+    before = _leftover_metric("failed")
+    assert await ex.delete_leftover(GUILD, OTHER_CHANNEL, 2) is LeftoverOutcome.FAILED
+    assert [c[0] for c in rest.calls] == ["delete_message"]  # only the first reached Discord
+    assert _leftover_metric("failed") == before + 1

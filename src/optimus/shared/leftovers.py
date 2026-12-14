@@ -21,6 +21,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 
 from optimus.core.logging import get_logger
@@ -31,12 +32,20 @@ _log = get_logger(__name__)
 _DISCORD_EPOCH_MS = 1_420_070_400_000
 #: Seconds after the ban for each pass: one soon, one for messages in flight.
 CLEANUP_DELAYS: tuple[float, ...] = (5.0, 30.0)
-#: Most deletes one ban may cause, so a cleanup can never become a REST burst.
+#: Most deletes one ban may cause (deleted or gone; a failed one is retried).
 MAX_DELETES_PER_BAN = 25
 
-#: ``(guild_id, channel_id, message_id) -> deleted now?``. ``False`` covers both
-#: "already gone" and a failed delete; neither is counted.
-DeleteLeftover = Callable[[int, int, int], Awaitable[bool]]
+
+class LeftoverOutcome(StrEnum):
+    """What one leftover delete did."""
+
+    DELETED = "deleted"  #: it was still up and is gone now; counted on the card
+    GONE = "gone"  #: already deleted (Discord's purge got there first)
+    FAILED = "failed"  #: not done (no rate token, REST error); a later pass retries
+
+
+#: ``(guild_id, channel_id, message_id) -> outcome``.
+DeleteLeftover = Callable[[int, int, int], Awaitable[LeftoverOutcome]]
 #: Called once with the number of messages deleted, when it is above zero.
 OnCleared = Callable[[int], Awaitable[None]]
 
@@ -132,10 +141,12 @@ class LeftoverCleanup:
                     continue
                 if attempts >= self._max:
                     break
+                outcome = await self._delete_one(guild_id, entry)
+                if outcome is LeftoverOutcome.FAILED:
+                    continue  # not seen, not counted: a later pass, if any, retries it
                 seen.add(entry.message_id)
                 attempts += 1
-                if await self._delete_one(guild_id, entry):
-                    deleted += 1
+                deleted += outcome is LeftoverOutcome.DELETED
         _log.info(
             "ban_leftovers_cleared",
             guild_id=guild_id,
@@ -150,14 +161,21 @@ class LeftoverCleanup:
                 _log.warning("ban_leftovers_report_failed", guild_id=guild_id, error=repr(exc))
         return deleted
 
-    async def _delete_one(self, guild_id: int, entry: TrailEntry) -> bool:
+    async def _delete_one(self, guild_id: int, entry: TrailEntry) -> LeftoverOutcome:
         if self._delete is None:
-            return False
+            return LeftoverOutcome.FAILED
         try:
             return await self._delete(guild_id, entry.channel_id, entry.message_id)
         except Exception as exc:  # the executor reports, never raises; belt and braces
             _log.warning("ban_leftover_delete_failed", guild_id=guild_id, error=type(exc).__name__)
-            return False
+            return LeftoverOutcome.FAILED
+
+    async def aclose(self) -> None:
+        """Cancel the cleanups still waiting, so shutdown leaves no task behind."""
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def with_delete(cleanup: LeftoverCleanup | None, delete: DeleteLeftover) -> LeftoverCleanup | None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from optimus.i18n import translate
 from optimus.services.interactions.card_fold import note_on_card
@@ -28,6 +28,13 @@ class BanCleanup:
     card_channel_id: int | None = None
     card_message_id: int | None = None
     locale: str = "en"
+
+
+@runtime_checkable
+class LeftoverSink(Protocol):
+    """Deps that can clean up after a ban; ones without a trail simply lack it."""
+
+    def clear_leftovers(self, ban: BanCleanup) -> None: ...
 
 
 def ban_on_card(

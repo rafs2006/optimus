@@ -29,7 +29,7 @@ def _settings(**kw: object) -> Settings:
         ("5-5", (5,)),
     ],
 )
-def testparse_shard_ids(raw: str, expected: tuple[int, ...]) -> None:
+def test_parse_shard_ids(raw: str, expected: tuple[int, ...]) -> None:
     assert parse_shard_ids(raw) == expected
 
 

@@ -377,14 +377,18 @@ automatic path) and the **Ban uploader** button schedule a
 [`LeftoverCleanup`](../src/optimus/shared/leftovers.py) pass at about 5 and 30
 seconds. It deletes that user's trail messages created inside the purge window
 (at most 25 per ban, skipping the message the ban was for) through
-`ActionExecutor.delete_leftover`, so the same token bucket, circuit breaker and
-backoff apply; a 404 counts as already gone. The count is added to the card as
+`ActionExecutor.delete_leftover`: the same token bucket, circuit breaker and
+backoff, except that it never waits for a token, so bans and deletes never queue
+behind it. Each delete is `deleted`, `gone` (a 404, which never trips the
+breaker) or `failed` (no token or a REST error; a later pass, if any, retries
+it, and it does not count toward the 25), counted on
+`optimus_ban_leftovers_total{outcome}`. The count is added to the card as
 "cleared N leftover message(s)" ([`report_notes.py`](../src/optimus/services/moderation/report_notes.py)).
 `ban_purge_hours = 0` or `OPTIMUS_MOD_LEFTOVER_CLEANUP=false` turns it off.
 
 The cleanup is limited to the process holding the trail: simple mode wires one
-trail into the gateway, coordinator and interactions service. In distributed mode the services are
-separate processes that may not import each other, and no bus contract carries
+trail into the gateway, coordinator and interactions service. In distributed
+mode the services are separate processes that may not import each other, and no bus contract carries
 the trail, so no trail is built and only Discord's purge runs.
 
 ## Resilience controls and where they sit

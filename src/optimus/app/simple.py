@@ -263,6 +263,8 @@ class SimpleApp:
         all_tasks = self._consumer_tasks + self._scheduler_tasks
         if all_tasks:
             await asyncio.gather(*all_tasks, return_exceptions=True)
+        if self.leftovers is not None:
+            await self.leftovers.aclose()
         with contextlib.suppress(Exception):
             await self.dispatcher.stop()
         await self.engine.dispose()

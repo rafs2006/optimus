@@ -15,7 +15,7 @@ from typing import Any
 from optimus.core.logging import get_logger
 from optimus.db.models import GuildHash, GuildWhitelist
 from optimus.services.interactions.attachment_hash import AttachmentHashError
-from optimus.services.interactions.ban_cleanup import ban_on_card
+from optimus.services.interactions.ban_cleanup import LeftoverSink, ban_on_card
 from optimus.services.interactions.handlers import (
     DetectionFacts,
     ImageHashes,
@@ -426,9 +426,10 @@ async def _ban_uploader(card: _Card) -> InteractionResponse:
     for uploader_id in card.uploaders():
         if await card.deps.rest_ban(card.guild_id, uploader_id, reason=reason, purge_seconds=purge):
             banned = True
-            card.deps.clear_leftovers(
-                ban_on_card(card.guild_id, uploader_id, purge, config, card.ctx.card_message_id)
-            )
+            if isinstance(card.deps, LeftoverSink):
+                card.deps.clear_leftovers(
+                    ban_on_card(card.guild_id, uploader_id, purge, config, card.ctx.card_message_id)
+                )
     if not banned:
         return InteractionResponse("button.action_failed")
     await card.mark_all("banned", "review.ban_uploader")

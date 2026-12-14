@@ -13,8 +13,8 @@ from optimus.services.interactions.attachment_hash import (
     AttachmentHashError,
     AttachmentHashes,
 )
-from optimus.services.interactions.config_view import CONFIG_VIEW_ORDER
 from optimus.services.interactions.handlers import (
+    _CONFIG_VIEW_ORDER,
     _HASH_LIST_PREVIEW_LIMIT,
     DISCORD_MESSAGE_LIMIT,
     QUEUE_PAGE_SIZE,
@@ -862,7 +862,7 @@ async def _fake_get_config_empty(guild_id: int) -> dict[str, Any]:
     return {}
 
 
-@pytest.mark.parametrize("field", CONFIG_VIEW_ORDER)
+@pytest.mark.parametrize("field", _CONFIG_VIEW_ORDER)
 def test_every_config_view_field_is_settable_under_the_same_name(field: str) -> None:
     """Every field /config view can display must be settable via /config set
     under that exact same name -- guards against the DB-column-name leak this
@@ -1615,10 +1615,10 @@ async def test_config_view_explains_every_field() -> None:
         "optin_global_db": False,
         "optin_scan_bots": False,
     }
-    assert set(full_config) == set(CONFIG_VIEW_ORDER)
+    assert set(full_config) == set(_CONFIG_VIEW_ORDER)
     resp = await handle_command(make_ctx("config", subcommand="view"), FakeDeps(config=full_config))
     summary = resp.params["summary"]
-    assert summary.count("-# ") == len(CONFIG_VIEW_ORDER)
+    assert summary.count("-# ") == len(_CONFIG_VIEW_ORDER)
     assert "Default: report_only" in summary  # spot-check one explanation
 
 
@@ -1949,7 +1949,7 @@ async def test_evidence_storage_is_no_longer_a_config_field() -> None:
             FakeDeps(),
         )
     assert exc.value.reason is CommandError.UNKNOWN_FIELD
-    assert "optin_evidence_storage" not in CONFIG_VIEW_ORDER
+    assert "optin_evidence_storage" not in _CONFIG_VIEW_ORDER
 
 
 @pytest.mark.asyncio

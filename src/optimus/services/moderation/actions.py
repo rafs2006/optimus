@@ -39,6 +39,7 @@ from optimus.i18n import translate
 from optimus.services.moderation.cooldown import Cooldown
 from optimus.shared import permissions as perms
 from optimus.shared.failures import Failure, FailureKind, classify
+from optimus.shared.leftovers import LeftoverOutcome
 from optimus.shared.outcomes import ActionResult, Step, StepOutcome
 from optimus.shared.permissions import PermissionProbe
 
@@ -71,6 +72,11 @@ CIRCUIT_TRANSITIONS = Counter(
     "optimus_moderation_circuit_transitions_total",
     "Discord REST circuit breaker state transitions.",
     ["from_state", "to_state"],
+)
+BAN_LEFTOVERS = Counter(
+    "optimus_ban_leftovers_total",
+    "Post-ban cleanup deletes of messages Discord's ban purge missed, by outcome.",
+    ["outcome"],
 )
 
 
@@ -259,16 +265,26 @@ class ActionExecutor:
             if await self._rl.acquire(key, self._rate):
                 return True
 
-    async def delete_leftover(self, guild_id: int, channel_id: int, message_id: int) -> bool:
-        """Delete one leftover message of a banned user; ``True`` only if it was still up.
+    async def delete_leftover(
+        self, guild_id: int, channel_id: int, message_id: int
+    ) -> LeftoverOutcome:
+        """Delete one leftover message of a banned user (:mod:`optimus.shared.leftovers`).
 
-        The ban cleanup (:mod:`optimus.shared.leftovers`) goes through the same
-        rate budget, permission preflight, breaker and backoff as any other
-        delete. A message that is already gone (404 / Unknown Message, e.g.
-        Discord's own purge got there first) is not counted.
+        It never waits for a token: the cleanup must not queue bans and deletes
+        behind it, so an empty bucket is ``FAILED`` and a later pass, if any, retries.
+        Otherwise it uses the same preflight, breaker and backoff as any delete.
+        A message that is already gone (404 / Unknown Message, e.g. Discord's
+        purge got there first) is ``GONE``.
         """
-        if not await self._take_token(guild_id):
-            return False
+        outcome = await self._delete_leftover(guild_id, channel_id, message_id)
+        BAN_LEFTOVERS.labels(outcome=outcome.value).inc()
+        return outcome
+
+    async def _delete_leftover(
+        self, guild_id: int, channel_id: int, message_id: int
+    ) -> LeftoverOutcome:
+        if not await self._rl.acquire(f"modact:{guild_id}", self._rate):
+            return LeftoverOutcome.FAILED
         req = ActionRequest(
             guild_id, channel_id, message_id, 0, Action.REPORT_ONLY, f"leftover:{message_id}"
         )
@@ -284,12 +300,15 @@ class ActionExecutor:
             try:
                 await delete(channel_id, message_id)
             except Exception as exc:
-                if not classify(exc).satisfied:
+                # Any 404 (Unknown Message or Unknown Channel), like the plain delete.
+                if getattr(exc, "status", None) != 404 and not classify(exc).satisfied:
                     raise
                 gone = True
 
-        outcome = await self._delete(req, call)
-        return outcome.success and outcome.failure is None and not gone
+        step = await self._delete(req, call)
+        if not step.success:
+            return LeftoverOutcome.FAILED
+        return LeftoverOutcome.GONE if gone or step.failure else LeftoverOutcome.DELETED
 
     async def _apply(self, req: ActionRequest) -> tuple[StepOutcome, ...]:
         """Run every step of ``req`` independently, collecting outcomes.

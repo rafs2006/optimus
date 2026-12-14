@@ -21,6 +21,7 @@ from prometheus_client import Counter
 
 from optimus.contracts.events import Action, VerdictEvent
 from optimus.core.logging import get_logger
+from optimus.services.moderation import report_notes
 from optimus.services.moderation.actions import ActionExecutor, ActionRequest
 from optimus.services.moderation.boundaries import BoundaryRefusal, TargetContext, check_target
 from optimus.services.moderation.keyed_lock import KeyedLock, keyed_lock
@@ -38,13 +39,7 @@ from optimus.services.moderation.priority import (
     QueueFullError,
     classify_action,
 )
-from optimus.services.moderation.report_notes import (
-    Boundary,
-    action_note,
-    leftovers_note,
-    ocr_summary,
-    refused,
-)
+from optimus.services.moderation.report_notes import Boundary, action_note, ocr_summary, refused
 from optimus.services.moderation.settlement import (
     banned,
     followup_path,
@@ -384,16 +379,19 @@ class ModerationCoordinator:
 
     async def _leftovers_cleared(self, event: VerdictEvent, cfg: GuildModConfig, n: int) -> None:
         """Add "cleared N leftover messages" to the ban's card once the cleanup ran."""
-        g, m = event.guild_id, event.message_id
-        card = self._campaigns.get((g, event.uploader_id)) or self._open_cards.get((g, m, False))
-        if card is None or not card.items or self._update_report is None:
-            return
-        first = replace(card.items[0], action_taken=leftovers_note(card.items[0], n, cfg.locale))
-        card.items = [first, *card.items[1:]]
-        decided = self._open_cards.get((g, m, True))
-        if decided is not None and decided.card_id == card.card_id:
-            decided.items = list(card.items)  # a later image joining keeps the note
-        await self._update_report(card.channel_id, card.card_id, card.items)
+        g, m, u = event.guild_id, event.message_id, event.uploader_id
+        # Under the uploader's lock, so an image joining the card meanwhile
+        # cannot overwrite the note with the items it read before.
+        async with keyed_lock(self._uploader_locks, (g, u)):
+            card = self._campaigns.get((g, u)) or self._open_cards.get((g, m, False))
+            if card is None or not card.items or self._update_report is None:
+                return
+            note = report_notes.leftovers_note(card.items[0], n, cfg.locale)
+            card.items = [replace(card.items[0], action_taken=note), *card.items[1:]]
+            decided = self._open_cards.get((g, m, True))
+            if decided is not None and decided.card_id == card.card_id:
+                decided.items = list(card.items)  # a later image joining keeps the note
+            await self._update_report(card.channel_id, card.card_id, card.items)
 
     async def _spread_channels(
         self, event: VerdictEvent, cfg: GuildModConfig, outcome: PolicyOutcome
