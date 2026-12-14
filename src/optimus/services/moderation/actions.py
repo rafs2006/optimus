@@ -259,6 +259,38 @@ class ActionExecutor:
             if await self._rl.acquire(key, self._rate):
                 return True
 
+    async def delete_leftover(self, guild_id: int, channel_id: int, message_id: int) -> bool:
+        """Delete one leftover message of a banned user; ``True`` only if it was still up.
+
+        The ban cleanup (:mod:`optimus.shared.leftovers`) goes through the same
+        rate budget, permission preflight, breaker and backoff as any other
+        delete. A message that is already gone (404 / Unknown Message, e.g.
+        Discord's own purge got there first) is not counted.
+        """
+        if not await self._take_token(guild_id):
+            return False
+        req = ActionRequest(
+            guild_id, channel_id, message_id, 0, Action.REPORT_ONLY, f"leftover:{message_id}"
+        )
+        # The adapter's plain delete swallows a 404; the strict one raises it so
+        # "already gone" stays distinguishable from "deleted now". It is caught
+        # here, inside the breaker's call, so gone leftovers (the common case
+        # when Discord's purge got there first) never count as REST failures.
+        delete = getattr(self._rest, "delete_message_strict", self._rest.delete_message)
+        gone = False
+
+        async def call() -> None:
+            nonlocal gone
+            try:
+                await delete(channel_id, message_id)
+            except Exception as exc:
+                if not classify(exc).satisfied:
+                    raise
+                gone = True
+
+        outcome = await self._delete(req, call)
+        return outcome.success and outcome.failure is None and not gone
+
     async def _apply(self, req: ActionRequest) -> tuple[StepOutcome, ...]:
         """Run every step of ``req`` independently, collecting outcomes.
 
@@ -279,7 +311,9 @@ class ActionExecutor:
                 outcomes.append(dm)
         return tuple(outcomes)
 
-    async def _delete(self, req: ActionRequest) -> StepOutcome:
+    async def _delete(
+        self, req: ActionRequest, call: Callable[[], Awaitable[None]] | None = None
+    ) -> StepOutcome:
         preflight = (
             await perms.preflight_delete(self._probe, req.guild_id, req.channel_id)
             if self._probe is not None
@@ -305,7 +339,7 @@ class ActionExecutor:
         return await self._attempt(
             Step.DELETE,
             req,
-            lambda: self._rest.delete_message(req.channel_id, req.message_id),
+            call or (lambda: self._rest.delete_message(req.channel_id, req.message_id)),
         )
 
     async def _punish(self, req: ActionRequest, step: Step) -> StepOutcome:
@@ -414,3 +448,15 @@ class ActionExecutor:
             )
             return StepOutcome(Step.DM, success=False, failure=failure)
         return StepOutcome(Step.DM, success=True)
+
+
+class ActionIdempotency:
+    """SET NX guard for action execution (separate keyspace from detection)."""
+
+    def __init__(self, redis: object, *, ttl_seconds: int = 86_400) -> None:
+        self._redis = redis
+        self._ttl = ttl_seconds
+
+    async def acquire(self, key: str) -> bool:
+        result = await self._redis.set(key, "1", nx=True, ex=self._ttl)  # type: ignore[attr-defined]
+        return result is True or result == "OK"

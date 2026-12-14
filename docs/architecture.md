@@ -365,6 +365,28 @@ runs a fixed sequence: **config → policy → boundaries → execute → audit 
 idempotency replay, or a REST error all return `success=False` so an audit row is
 always recorded.
 
+### Leftover messages after a ban
+
+Discord's ban purge (`delete_message_seconds`) is asynchronous and misses
+messages that were in flight when the ban landed. The gateway keeps a
+[`MessageTrail`](../src/optimus/services/gateway/message_trail.py): IDs only
+(guild, author, channel, message, monotonic time) for every non-bot guild
+message, 5-minute TTL, 20 per author, 50,000 overall with least-recently-active
+eviction. No content, no database. After a successful ban, the coordinator (the
+automatic path) and the **Ban uploader** button schedule a
+[`LeftoverCleanup`](../src/optimus/shared/leftovers.py) pass at about 5 and 30
+seconds. It deletes that user's trail messages created inside the purge window
+(at most 25 per ban, skipping the message the ban was for) through
+`ActionExecutor.delete_leftover`, so the same token bucket, circuit breaker and
+backoff apply; a 404 counts as already gone. The count is added to the card as
+"cleared N leftover message(s)" ([`report_notes.py`](../src/optimus/services/moderation/report_notes.py)).
+`ban_purge_hours = 0` or `OPTIMUS_MOD_LEFTOVER_CLEANUP=false` turns it off.
+
+The cleanup is limited to the process holding the trail: simple mode wires one
+trail into the gateway, coordinator and interactions service. In distributed mode the services are
+separate processes that may not import each other, and no bus contract carries
+the trail, so no trail is built and only Discord's purge runs.
+
 ## Resilience controls and where they sit
 
 These controls protect Discord's REST API and the bot's standing in a guild.

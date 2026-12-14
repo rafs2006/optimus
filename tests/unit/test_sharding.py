@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from optimus.core.config import Settings, _parse_shard_ids
+from optimus.core.config import Settings
 from optimus.core.readiness import shards_check
-from optimus.services.gateway.bot import shard_start_kwargs
+from optimus.core.sharding import parse_shard_ids, shard_start_kwargs
 
 
 def _settings(**kw: object) -> Settings:
@@ -29,18 +29,18 @@ def _settings(**kw: object) -> Settings:
         ("5-5", (5,)),
     ],
 )
-def test_parse_shard_ids(raw: str, expected: tuple[int, ...]) -> None:
-    assert _parse_shard_ids(raw) == expected
+def testparse_shard_ids(raw: str, expected: tuple[int, ...]) -> None:
+    assert parse_shard_ids(raw) == expected
 
 
 def test_parse_shard_ids_rejects_inverted_range() -> None:
     with pytest.raises(ValueError, match="inverted"):
-        _parse_shard_ids("3-1")
+        parse_shard_ids("3-1")
 
 
 def test_parse_shard_ids_rejects_garbage() -> None:
     with pytest.raises(ValueError, match="invalid literal"):
-        _parse_shard_ids("abc")
+        parse_shard_ids("abc")
 
 
 # --- settings validation ----------------------------------------------------
