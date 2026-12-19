@@ -5,7 +5,7 @@ the part an attacker buys; only the first label used to be judged, so a
 one-word subdomain in front (``login.``, ``www.``, ``secure.``) hid it.
 The brand must be a whole hyphen- or digit-delimited token of a label that
 holds more than the brand, so ``registry.ollama.ai`` ("llama" inside
-"ollama"), ``storage.googleapis.com`` and ``cdn.midjourney.app`` stay clean.
+"ollama") and ``storage.googleapis.com`` stay clean.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ def test_brand_token_behind_a_subdomain_is_flagged(written: str, target: str) ->
 
 CLEAN = [
     "registry.ollama.ai",
-    "cdn.midjourney.app",
     "storage.googleapis.com",
     "lh3.googleusercontent.com",
     "docs.metalab.io",

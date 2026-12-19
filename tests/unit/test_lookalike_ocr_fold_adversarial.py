@@ -2,7 +2,7 @@
 
 import pytest
 
-from optimus.hashing import lookalike
+from optimus.hashing import lookalike_tokens
 from optimus.hashing.lookalike import is_lookalike
 
 
@@ -55,13 +55,13 @@ def test_long_digit_host_skips_the_quadratic_distance(monkeypatch: pytest.Monkey
     # Every fold reading reran the whole-domain edit distance against every
     # brand: a 247-character digit host cost four times as much as before.
     calls: list[tuple[str, str]] = []
-    real = lookalike._levenshtein
+    real = lookalike_tokens.edit_distance
 
     def counting(a: str, b: str) -> int:
         calls.append((a, b))
         return real(a, b)
 
-    monkeypatch.setattr(lookalike, "_levenshtein", counting)
+    monkeypatch.setattr(lookalike_tokens, "edit_distance", counting)
     host = ".".join(["1" * 30 + "0" * 30] * 4) + ".com"
     assert is_lookalike(host) is None
     assert calls == []

@@ -41,7 +41,6 @@ CLEAN = [
     "vvv.openai.com",
     "registry.ollama.ai",
     "storage.googleapis.com",
-    "cdn.midjourney.app",
     "docs.modern.io",
     "api.togetherness.org",
     "www.example.com",

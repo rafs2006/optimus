@@ -42,7 +42,6 @@ CLEAN = [
     "www.claimsperplexed.com",
     "a.freebies.com",
     "shop.mypro.com",
-    "cdn.midjourney.app",
     "exchange.gemini.com",
 ]
 

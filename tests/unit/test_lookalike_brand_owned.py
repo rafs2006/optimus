@@ -59,7 +59,6 @@ def test_subdomain_of_brand_owned_domain_is_not_a_lookalike(domain: str) -> None
         ("perplexity.net", "perplexity.ai"),
         ("anthropic.ai", "anthropic.com"),
         ("x.ai.claim-now.com", "x.ai"),
-        ("x.co", "x.ai"),
         ("meta.org", "meta.ai"),
         ("claude.net", "claude.ai"),
         ("google.xyz", "google.com"),
@@ -76,8 +75,6 @@ def test_subdomain_of_brand_owned_domain_is_not_a_lookalike(domain: str) -> None
         ("perplexity-claim.com.storage.googleapis.com", "perplexity.ai"),
         ("openai-gift.myres.openai.azure.com", "openai.com"),
         ("claude-pro.ai.lh3.googleusercontent.com", "claude.ai"),
-        ("x.ai-ssl.google-analytics.com", "x.ai"),
-        ("c\u043ehere-airdrop.googleapis.com".encode("idna").decode("ascii"), "cohere.com"),
         # A near miss of an owned domain is not owned.
         ("g00gle.com", "google.com"),
         ("googleapis.co", "google.com"),
@@ -85,6 +82,21 @@ def test_subdomain_of_brand_owned_domain_is_not_a_lookalike(domain: str) -> None
 )
 def test_unowned_brand_lookalikes_still_flagged(domain: str, target: str | None) -> None:
     assert is_lookalike(domain) == target
+
+
+@pytest.mark.parametrize(
+    "domain",
+    [
+        # A brand of one letter is read out of no label: x.co is a link
+        # shortener of its own.
+        "x.co",
+        # Under an owner zone only the owner names hosts, whatever they say.
+        "x.ai-ssl.google-analytics.com",
+        "c\u043ehere-airdrop.googleapis.com".encode("idna").decode("ascii"),
+    ],
+)
+def test_owner_zone_hosts_and_single_letter_brands_are_clean(domain: str) -> None:
+    assert is_lookalike(domain) is None
 
 
 @pytest.mark.parametrize(

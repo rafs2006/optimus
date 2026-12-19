@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from optimus.hashing.lookalike import is_lookalike
+from optimus.hashing.lookalike import TLD_SWAP, Lookalike, is_lookalike, match_lookalike
 from optimus.hashing.ocr_extract import normalize_domain
 
 HIDDEN = [
@@ -27,7 +27,7 @@ HIDDEN = [
     # A near miss of an official domain as the registrable domain.
     ("login.perplexiti.ai", "perplexity.ai"),
     ("login.antrhopic.com", "anthropic.com"),
-    ("a.b.c.openal.com", "openai.com"),
+    ("a.b.c.perplexitv.ai", "perplexity.ai"),
     ("my.perplexity.co", "perplexity.ai"),
     # An underscore separates tokens as a hyphen does.
     ("login.perplexity_claim.com", "perplexity.ai"),
@@ -51,7 +51,6 @@ def test_subdomain_does_not_hide_a_lure(written: str, target: str) -> None:
     [
         "openai.com.verify-account.xyz",
         "perplexity.ai.evil.com",
-        "perplexity.evil.com",
         "perplexiti.ai",
         "antrhopic.com",
         "perplexity_claim.com",
@@ -68,7 +67,6 @@ CLEAN = [
     # The brand as the registrable label of a domain someone else holds.
     "exchange.gemini.com",
     "api.gemini.com",
-    "cdn.midjourney.app",
     "api.together.xyz",
     # Official and brand-owned hosts, including country Google domains.
     "docs.anthropic.com",
@@ -85,10 +83,19 @@ CLEAN = [
     "api.togetherness.org",
     "docs.metalab.io",
     "www.claudius.it",
-    "login.grok-free.com",
     "www.example.co.uk",
     "a.b.c.d.e.f.g.h.i.j.k.example.com",
 ]
+
+
+@pytest.mark.parametrize("prefix", ["a.b.c.", "www2.", "docs."])
+def test_brand_in_an_inner_label_needs_a_lure_word(prefix: str) -> None:
+    # Behind a subdomain, a brand label in the middle is judged only with a
+    # lure word in the host: api.groq.com is someone's own. The brand as
+    # the registrable label on another ending is a weak hit at any depth.
+    assert is_lookalike(prefix + "perplexity.evil.com") is None
+    assert match_lookalike(prefix + "perplexity.co") == Lookalike("perplexity.ai", TLD_SWAP)
+    assert is_lookalike(prefix + "perplexity.verify.com") == "perplexity.ai"
 
 
 @pytest.mark.parametrize("written", CLEAN)

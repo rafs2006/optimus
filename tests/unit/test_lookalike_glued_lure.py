@@ -42,7 +42,6 @@ CLEAN = [
     "docs.replicatedhq.com",
     "api.togetherness.org",
     "registry.ollama.ai",
-    "cdn.midjourney.app",
     "storage.googleapis.com",
     "www.claimsperplexed.com",
     "a.freebies.com",

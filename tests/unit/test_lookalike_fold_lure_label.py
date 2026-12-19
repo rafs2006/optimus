@@ -30,3 +30,16 @@ def test_lure_label_elsewhere_does_not_vouch(host: str) -> None:
 )
 def test_lure_beside_the_folded_brand_still_flags(host: str, brand: str) -> None:
     assert is_lookalike(host) == brand
+
+
+@pytest.mark.parametrize(
+    ("host", "brand"),
+    [
+        ("login.ciaude.com", "claude.ai"),
+        ("claim.ciaude.com", "claude.ai"),
+        ("support.ciaude.ai", "claude.ai"),
+        ("login.gemlnl.com", "gemini.google.com"),
+    ],
+)
+def test_a_lure_subdomain_vouches_for_the_registrable_label(host: str, brand: str) -> None:
+    assert is_lookalike(host) == brand
