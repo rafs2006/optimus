@@ -5,38 +5,21 @@ from __future__ import annotations
 import re
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import cv2
 import numpy as np
 
+# Lookalike detection lives in its own module; re-exported for callers here.
+from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
+from optimus.hashing.lookalike import is_lookalike as is_lookalike
 from optimus.hashing.ocr_metrics import record_ocr_run
+from optimus.hashing.unicode_fold import fold_text, latin_skeleton
 
-# Official domains of major AI companies — used for lookalike detection.
-OFFICIAL_AI_DOMAINS: frozenset[str] = frozenset(
-    {
-        "perplexity.ai",
-        "perplexity.com",
-        "openai.com",
-        "chatgpt.com",
-        "anthropic.com",
-        "claude.ai",
-        "google.com",
-        "deepmind.google",
-        "gemini.google.com",
-        "midjourney.com",
-        "stability.ai",
-        "huggingface.co",
-        "mistral.ai",
-        "x.ai",
-        "grok.com",
-        "cohere.com",
-        "meta.ai",
-        "llama.com",
-        "replicate.com",
-        "together.ai",
-    }
-)
+# URL extraction lives in its own module; re-exported for callers here.
+from optimus.hashing.url_extract import HOST_CHAR, URL_TLDS
+from optimus.hashing.url_extract import extract_urls as extract_urls
+from optimus.hashing.url_path import as_http_url, routed_path
 
 # Phishing signal engine — weighted rules with risk scoring.
 # Each rule: (category, weight, regex). Higher weight = stronger signal.
@@ -108,33 +91,6 @@ _RISK_THRESHOLDS: tuple[tuple[int, str], ...] = (
     (1, "low"),
 )
 
-# Domain endings a scheme-less address must end in to count as a URL. OCR'd
-# prose is full of "word.word" (a missed space after a full stop, "e.g",
-# file names); requiring a real ending keeps those from scoring as links.
-# Covers the common generic endings, the country codes scam links lean on, and
-# the cheap endings phishing kits favour. Addresses with http(s):// or www.
-# match whatever their ending.
-_URL_TLDS = (
-    "com|net|org|edu|gov|info|biz|io|ai|co|me|gg|app|dev|xyz|top|site|online|"
-    "shop|store|live|link|click|lol|fun|vip|pro|club|tech|space|website|icu|"
-    "buzz|rest|cfd|sbs|monster|cyou|bond|life|world|today|news|support|help|"
-    "gift|gifts|money|finance|digital|network|cloud|tk|ml|ga|cf|gq|cc|ws|to|"
-    "ly|sh|so|tv|us|uk|ru|cn|in|de|fr|br|ua|pl|nl|eu|ca|au|jp|kr|ir|tr|vn|id"
-)
-
-# What a scheme-less address may end in: any two letters (every country code,
-# which covers shorteners like goo.gl, is.gd, rb.gy and phishing on .lt, .es
-# ...), or one of the longer endings above, plus forms.gle. Kept separate from
-# _URL_TLDS so the defang rejoins below stay on the curated list.
-_URL_ENDINGS = r"[a-z]{2}|" + "|".join(t for t in _URL_TLDS.split("|") if len(t) > 2) + "|gle"
-
-_URL_RE = re.compile(
-    r"https?://[^\s<>'\"]+"
-    r"|www\.[^\s<>'\"]+"
-    r"|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:" + _URL_ENDINGS + r")\b(?:/[^\s<>'\"]*)?",
-    re.IGNORECASE,
-)
-
 # OCR defang patterns — scammers break URLs to evade detection. Only explicit
 # tricks are rejoined. A spaced-out dot is closed only when a real domain
 # ending follows ("openai . com"); text is never otherwise collapsed --
@@ -142,16 +98,27 @@ _URL_RE = re.compile(
 # "URL" and sent ordinary screenshots to the mod queue.
 _DEFANG_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hxxps?://", re.I), "https://"),
+    # Ideographic full stops are IDNA label separators, but also CJK sentence
+    # punctuation: rejoined only in front of a real domain ending.
+    (re.compile(r"[\u3002\uff61](?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     (re.compile(r"\s*\[\.\]\s*"), "."),
     (re.compile(r"\s*\(\.\)\s*"), "."),
     (re.compile(r"\s*[\[(]dot[\])]\s*", re.I), "."),
-    (re.compile(r"\s+dot\s+(?=(?:" + _URL_TLDS + r")\b)", re.I), "."),
+    (re.compile(r"\s+dot\s+(?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     # Space *before* the dot is an OCR split ("openai . com"); a dot followed
     # only by a space is a sentence end ("Thanks. Support is ...") and is kept.
-    (re.compile(r"\s+\.\s*(?=(?:" + _URL_TLDS + r")\b)", re.I), "."),
+    (re.compile(r"\s+\.\s*(?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     # "openai.com / login" -> "openai.com/login", only right after an ending.
-    (re.compile(r"\b(" + _URL_TLDS + r")\s+/\s*", re.I), r"\1/"),
+    (re.compile(r"\b(" + URL_TLDS + r")\s+/\s*", re.I), r"\1/"),
 )
+
+# Hyphen lookalikes (OCR output, verbatim QR text) inside a word. Read both
+# ways by _repair_urls: as "-", so "perplexity\u2010claim.com" stays one host,
+# and as a break, so "grok-free.app\u2010perplexity-claim.com" still yields
+# the lure it ends with. Prose dashes between spaces ("pages 10\u201312 \u2013
+# see") never match; the em dash and horizontal bar are punctuation and are
+# not hyphen lookalikes ("Visit\u2014openai.com").
+_HYPHEN_LOOKALIKE = re.compile(f"[\u2010-\u2013\u2212\u30fc](?<={HOST_CHAR}.)(?={HOST_CHAR})")
 
 # Sites whose appearance in a screenshot is not, by itself, a reason for
 # suspicion: the official AI sites (which the lookalike check protects) and
@@ -337,14 +304,24 @@ def extract_text(image_bytes: bytes, *, timeout: float | None = None) -> str:
 def _repair_urls(text: str) -> str:
     """Repair common OCR artifacts in URLs that scammers use to evade detection.
 
-    Handles: hxxps://, [.], (.), [dot], " dot " and spaces around a dot when a
-    real domain ending follows ("openai . com"). Everything else is left
-    as-is: ordinary sentences must not be glued into URL-shaped strings.
+    Folds Unicode first (zero-width characters, fullwidth forms; see
+    unicode_fold). Handles: hxxps://, [.], (.), [dot], " dot ", and an
+    ideographic full stop or spaces around a dot when a real domain ending
+    follows ("openai . com"). Everything else is left as-is: ordinary
+    sentences must not be glued into URL-shaped strings.
+
+    Text with a hyphen lookalike inside a word is returned twice, one line
+    per reading (see _HYPHEN_LOOKALIKE), so URLs from both are extracted.
     """
-    result = text
-    for pattern, replacement in _DEFANG_REPLACEMENTS:
-        result = pattern.sub(replacement, result)
-    return result
+    folded = fold_text(text)
+    joined = _HYPHEN_LOOKALIKE.sub("-", folded)
+    variants = [joined] if joined == folded else [joined, _HYPHEN_LOOKALIKE.sub(" ", folded)]
+    repaired = []
+    for result in variants:
+        for pattern, replacement in _DEFANG_REPLACEMENTS:
+            result = pattern.sub(replacement, result)
+        repaired.append(result)
+    return "\n".join(repaired)
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +350,9 @@ def find_phishing_signals(
     """
     if not text:
         return [], 0, "none"
+    # Match on the Latin skeleton: "cl\u200baim", "\u0441laim" (Cyrillic) and
+    # "cl\u00e1im" must all still read as "claim".
+    text = latin_skeleton(text)
 
     matched: list[str] = []
     seen: set[str] = set()
@@ -421,7 +401,7 @@ def _is_trusted_url(url: str) -> bool:
     if not domain or domain not in _NO_BONUS_HOSTS:
         return False
     if domain in _DISCORD_HOSTS:
-        path = urlparse(url if url.startswith(("http://", "https://")) else "http://" + url).path
+        path = routed_path(urlparse(as_http_url(url)).path)
         if _DISCORD_RISKY_PATH.match(path):
             return False
     return True
@@ -432,77 +412,46 @@ def _has_untrusted_url(urls: list[str] | None) -> bool:
     return any(not _is_trusted_url(url) for url in urls or ())
 
 
-def extract_urls(text: str) -> list[str]:
-    """Extract URLs from text. Returns deduplicated, ordered list."""
-    seen: set[str] = set()
-    urls: list[str] = []
-    for match in _URL_RE.finditer(text):
-        url = match.group().rstrip(".,;:!?)")
-        if url not in seen:
-            seen.add(url)
-            urls.append(url)
-    return urls
+# Label separators IDNA maps to ".", so each can end a fully qualified host.
+_ROOT_DOTS = ".\u3002\uff0e\uff61"
+
+
+# Code points a browser refuses in a domain once it is percent-decoded
+# (WHATWG "forbidden domain code point"): C0 controls, space, DEL and these.
+_FORBIDDEN_HOST_CHARS = frozenset("#%/:<>?@[\\]^|") | {chr(c) for c in range(0x21)} | {"\x7f"}
+
+
+def _decode_host(host: str) -> str:
+    """Percent-decode ``host`` as a browser does; "" if it would refuse it."""
+    if "%" not in host:
+        return host
+    host = unquote(host, errors="strict")
+    if _FORBIDDEN_HOST_CHARS.intersection(host):
+        return ""
+    return host
 
 
 def normalize_domain(url: str) -> str:
-    """Extract the bare domain from a URL: lowercase, strip www., punycode."""
-    if not url.startswith(("http://", "https://")):
-        url = "http://" + url
+    """Extract the bare domain from a URL: lowercase, strip www., punycode.
+
+    The host is the one a browser opens: a backslash ends it like a slash,
+    and a percent-encoded host (``%70erplexity-claim.com``) is decoded, or
+    read as no host at all if the browser would refuse it. The trailing root
+    dot of a fully qualified host ("openai.com.") is dropped: browsers and
+    DNS open it as the same host. So are the ideographic and fullwidth stops
+    IDNA maps to it ("openai.com\u3002"), and a bare "www." stays empty
+    rather than reading as the host "www".
+    """
     try:
-        domain = urlparse(url).hostname
+        domain = urlparse(as_http_url(url)).hostname
         if domain is None:
             return ""
-        domain = domain.lower()
-        if domain.startswith("www."):
+        domain = _decode_host(domain).lower().rstrip(_ROOT_DOTS)
+        if domain.startswith("www.") or domain == "www":
             domain = domain[4:]
         return domain.encode("idna").decode("ascii")
     except (UnicodeError, ValueError):
         return ""
-
-
-def is_lookalike(domain: str, official: frozenset[str] = OFFICIAL_AI_DOMAINS) -> str | None:
-    """Return the official domain this domain is impersonating, or None.
-
-    Detects: exact match (safe), lookalike characters, suspicious
-    prefixes/suffixes, and TLD swaps.
-    """
-    domain = domain.lower().strip()
-    if not domain:
-        return None
-
-    # An official domain or one of its subdomains is safe. Settled for every
-    # official domain before any lookalike rule runs, so that for example
-    # ``chatgpt.openai.com`` is not reported as impersonating ``chatgpt.com``.
-    if domain in official or any(domain.endswith("." + real) for real in official):
-        return None
-
-    # Sorted: a set's order changes from one process to the next, and so did
-    # the domain named as impersonated when more than one qualifies.
-    for real in sorted(official):
-        real_sld = real.split(".")[0]
-        domain_sld = domain.split(".")[0]
-        if len(real_sld) >= 5 and real_sld in domain_sld and domain != real:
-            return real
-        if domain_sld == real_sld and domain != real:
-            return real
-        if _levenshtein(domain, real) <= 2 and len(real) >= 6:
-            return real
-
-    return None
-
-
-def _levenshtein(a: str, b: str) -> int:
-    if len(a) < len(b):
-        a, b = b, a
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a):
-        curr = [i + 1]
-        for j, cb in enumerate(b):
-            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (ca != cb)))
-        prev = curr
-    return prev[-1]
 
 
 def analyze_image(image_bytes: bytes, *, timeout: float | None = None) -> dict[str, Any]:
