@@ -20,7 +20,7 @@ _EMPHASIS_MARKS = re.compile(r"[*~|`]+")
 _UNDERSCORE_PAIR = re.compile(r"(?<!_)(_++)([^_\s](?:[^_\n]*?[^_\s])?)\1(?!\w)")
 _LETTER_OR_DIGIT = re.compile(r"[^\W_]")
 # Joins the two readings; \s+ in a phrase rule cannot cross it.
-_READING_BREAK = "\n\x00\n"
+READING_BREAK = "\n\x00\n"
 
 
 def _inside_word(text: str, start: int, end: int) -> bool:
@@ -51,4 +51,4 @@ def strip_markdown_marks(text: str) -> str:
         unpaired = _UNDERSCORE_PAIR.sub(pair, text)
         return _EMPHASIS_MARKS.sub(lambda m: mark(unpaired, m.start(), m.end()), unpaired)
 
-    return reading(join=True) + _READING_BREAK + reading(join=False)
+    return reading(join=True) + READING_BREAK + reading(join=False)
