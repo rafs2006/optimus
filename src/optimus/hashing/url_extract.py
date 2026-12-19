@@ -198,17 +198,25 @@ def _bare_host(match: re.Match[str], text: str) -> tuple[list[tuple[str, bool]],
     return [(hosts[0][0] + tail, True)], end + len(tail)
 
 
+# "_" closing an underscore-opened host, then any "*" or "~" markup after it.
+_CLOSING_UNDERSCORE_RE = re.compile(r"_+[*~]*$")
+
+
 def _trim_path(tail: str, opened: bool) -> str:
     """A bare host's path without the prose markup that closes around it.
 
     An unbalanced ")" closes the prose around the link, as in Markdown and
     autolinkers: "(see huggingface.co/x)perplexity-claim.com" holds two. A
-    host opened with "_" closes with it: "__perplexity-claim.com/free__".
+    host opened with "_" closes with it, inside any bold or strikethrough
+    around it: "**__perplexity-claim.com/free__**".
     """
     close = tail.find(")")
     if close != -1 and "(" not in tail[:close]:
         tail = tail[:close]
-    return tail.rstrip("_") if opened else tail
+    if not opened:
+        return tail
+    closing = _CLOSING_UNDERSCORE_RE.search(tail)
+    return tail[: closing.start()] if closing else tail
 
 
 def _with_mains_reading(host: str, closed: bool) -> list[str]:
@@ -222,12 +230,37 @@ def _with_mains_reading(host: str, closed: bool) -> list[str]:
 
     A run "_" also ``closed`` is markup around a whole host
     ("__my-pro.com__"), so a cut at "-" there would invent a domain
-    ("pro.com"); only a cut at ".", which reads the parent domain, is kept.
+    ("pro.com"); a cut at ".", which reads the parent domain, is kept, and a
+    cut at "-" only when it is itself a lookalike of at least _SHORT_LABEL
+    characters, so a lure behind a prefix word ("__login-perp1exity.ai__")
+    is still caught while a short word one edit from a brand ("pro") is not.
     """
     name = host.split("/", 1)[0]
     cut = re.search(r"\." if closed else r"[-.]", name)
+    readings = [host]
     rest = host[cut.end() :] if cut else ""
-    return [host, rest] if "." in rest.split("/", 1)[0] else [host]
+    if "." in rest.split("/", 1)[0]:
+        readings.append(rest)
+    if closed:
+        dash = re.search(r"[-.]", name)
+        lure = host[dash.end() :] if dash else ""
+        if lure not in readings and _wrapped_reading_kept(lure.split("/", 1)[0]):
+            readings.append(lure)
+    return readings
+
+
+# Shorter registrable labels are common words more often than lures.
+_SHORT_LABEL = 5
+
+
+def _wrapped_reading_kept(name: str) -> bool:
+    # Imported at call time: only this check needs the lookalike rules.
+    from optimus.hashing.lookalike import is_lookalike
+
+    if "." not in name:
+        return False
+    label = name.rsplit(".", 2)[-2]
+    return len(label) >= _SHORT_LABEL and is_lookalike(name) is not None
 
 
 def extract_urls(text: str) -> list[str]:
