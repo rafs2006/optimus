@@ -47,16 +47,124 @@ _RULE_WORDS = (
 # Public for the check that the rules and this list do not drift apart.
 RULE_WORDS: frozenset[str] = frozenset(_RULE_WORDS)
 _LONGEST_RULE_WORD = max(map(len, _RULE_WORDS))
+# Common words around a lure that no rule matches ("G e t f r e e N i t r o
+# t o d a y"), so a spelled-out run splits through them.
+_FILLER_WORDS = ("discord", "today", "now", "here", "get", "for", "and", "with")
+_WORD_SET = frozenset(_RULE_WORDS + _FILLER_WORDS)
+# The lengths of the known words starting with each letter, longest first.
+_SIZES_BY_FIRST: dict[str, tuple[int, ...]] = {
+    first: tuple(sorted({len(w) for w in _WORD_SET if w[0] == first}, reverse=True))
+    for first in {w[0] for w in _WORD_SET}
+}
+# A spelled-out run is split even with letters no word covers ("f r e e
+# n 1 t r o x y", 9 of 11), if the words cover more than this share of it,
+# so one unknown word does not hide the rest. "F R E E D O M" (4 of 7) and
+# "g p t 4" (3 of 4) stay whole.
+_MIN_COVERED = 0.75
+# Longer words and runs are not segmented into known words: a lure written
+# out or glued together is a few words long ("cla1myourfr33n1tro" is 18),
+# and segmenting a 40k-letter run costs 0.3 s.
+_MAX_SEGMENTED = 64
+# A reading is used only when it names a lure: one of these words, or one of
+# these pairs. Spaced-out headings ("S E A S O N  C O L L E C T I O N", "P A
+# S S W O R D S") and digits in names ("gpt4", "h3ll0") are left as written.
+_LURE_WORDS = frozenset(
+    {
+        "airdrop", "authorize", "bonus", "boost", "boosts", "claim", "claude",
+        "credit", "exclusive", "expire", "expires", "free", "giveaway", "gift",
+        "gpt", "hurry", "limited", "login", "midjourney", "nitro", "oauth",
+        "official", "openai", "perplexity", "recovery", "redeem", "reward",
+        "selected", "sora", "steam", "support", "verify", "wallet",
+    }
+)  # fmt: skip
+_LURE_PAIRS = frozenset(
+    {("act", "now"), ("sign", "in"), ("seed", "phrase"), ("private", "key"), ("your", "password")}
+)
+
+
+def _segment(word: str) -> tuple[list[str], int]:
+    """``word`` split into known words and leftover letters, most covered first.
+
+    Returns the pieces and how many letters known words cover. At each
+    position the longest word that keeps the best cover wins ("your" over
+    "you"); a letter no word covers joins the leftover piece beside it.
+    """
+    word = word.lower()
+    n = len(word)
+    # cover[i]: letters known words cover in word[i:]; step[i]: the length of
+    # the piece starting at i (0 for a leftover letter). Filled from the end.
+    cover = [0] * (n + 1)
+    step = [0] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        cover[i] = cover[i + 1]
+        for size in _SIZES_BY_FIRST.get(word[i], ()):
+            if (
+                i + size <= n
+                and cover[i + size] + size > cover[i]
+                and word[i : i + size] in _WORD_SET
+            ):
+                cover[i], step[i] = cover[i + size] + size, size
+    words: list[str] = []
+    i = 0
+    while i < n:
+        end = i + (step[i] or 1)
+        if not step[i]:  # leftover letters up to the next known word
+            while end < n and not step[end]:
+                end += 1
+        words.append(word[i:end])
+        i = end
+    return words, cover[0]
+
+
+def _rule_words(word: str) -> list[str] | None:
+    """``word`` split into known words with nothing left over, else None."""
+    if len(word) > _MAX_SEGMENTED:
+        return None
+    words, covered = _segment(word)
+    return words if covered == len(word) else None
+
+
+def _names_a_lure(words: list[str], changed: list[bool] | None = None) -> bool:
+    """Whether ``words`` hold a lure word or pair (with a ``changed`` word in it)."""
+    flags = changed or [True] * len(words)
+    if any(f and w in _LURE_WORDS for w, f in zip(words, flags, strict=True)):
+        return True
+    return any(
+        (a, b) in _LURE_PAIRS and (fa or fb)
+        for (a, fa), (b, fb) in pairwise(zip(words, flags, strict=True))
+    )
 
 
 def _unleet(text: str, table: dict[int, int]) -> str:
-    def word(match: re.Match[str]) -> str:
-        token = match[0]
-        if token.isalpha() or not _LETTER.search(token):
-            return token
-        return token.translate(table)
+    """``text`` with its leetspeak words read, line by line.
 
-    return _MIXED_WORD.sub(word, text)
+    A line's reading is taken whole, and only if a word it changed names a
+    lure, alone or beside the next word: "s3nd y0ur s33d phr4s3" reads as
+    "send your seed phrase", "p3rpl3x1ty pr0 fr33" as "perplexity pro free",
+    and "gpt4 and h3ll0" stays as written.
+    """
+    return "".join(_unleet_line(line, table) for line in text.splitlines(keepends=True))
+
+
+def _unleet_line(line: str, table: dict[int, int]) -> str:
+    tokens = _MIXED_WORD.findall(line)
+    reads = {
+        token: token.translate(table)
+        for token in tokens
+        if not token.isalpha() and _LETTER.search(token)
+    }
+    if not reads:
+        return line
+    words: list[str] = []
+    changed: list[bool] = []
+    for token in tokens:
+        read = reads.get(token)
+        pieces = (_rule_words(read) or [read.lower()]) if read else [token.lower()]
+        words += pieces
+        changed += [read is not None] * len(pieces)
+    if not _names_a_lure(words, changed):
+        return line
+    return _MIXED_WORD.sub(lambda m: reads.get(m[0], m[0]), line)
 
 
 def _split_rule_words(word: str) -> str:
@@ -114,6 +222,25 @@ def _split_cover(word: str, fewest: int) -> str:
     return " ".join(pieces)
 
 
+def _spelled_words(joined: str) -> list[str]:
+    """The words a spelled-out run reads as, or [] if it reads as none.
+
+    Whole rule words or a closing chain first (``_split_rule_words``), else
+    known words (``_segment``), two or more of them if letters no word
+    covers are left over: "R E W A R D S" stays whole.
+    """
+    split = _split_rule_words(joined)
+    if split != joined:
+        return split.lower().split()
+    if len(joined) > _MAX_SEGMENTED:
+        return []
+    words, covered = _segment(joined)
+    if covered == len(joined):
+        return words
+    known = sum(word in _WORD_SET for word in words)
+    return words if known >= 2 and covered > _MIN_COVERED * len(joined) else []
+
+
 def _joiner(table: dict[int, int]) -> Callable[[re.Match[str]], str]:
     def join(match: re.Match[str]) -> str:
         run = match[0]
@@ -131,9 +258,12 @@ def _joiner(table: dict[int, int]) -> Callable[[re.Match[str]], str]:
                 and seps[j] == seps[i]
             ):
                 j += 1
+            words: list[str] = []
             if j - i >= 2:  # three or more single characters
-                word = _unleet("".join(parts[i : j + 1]), table)
-                out.append(" " + _split_rule_words(word) + " ")
+                joined = "".join(parts[i : j + 1]).translate(table)
+                words = _spelled_words(joined)
+            if words and _names_a_lure(words):
+                out.append(" " + " ".join(words) + " ")
             else:
                 out.append(
                     "".join(p + s for p, s in zip(parts[i : j + 1], seps[i:j], strict=False))
