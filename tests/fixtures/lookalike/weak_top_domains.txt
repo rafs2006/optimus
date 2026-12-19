@@ -1,0 +1,15 @@
+# Real domains from the Tranco top 20k that still read as a brand: a word that
+# contains one, or the brand on another ending. Each may be a weak hit, never a
+# strong one: none floors a scan on its own. chatgpt-team.site ("chatgpt" as a
+# token) is the one top-20k host still read as a strong brand hit, pinned in
+# strong_top_domains.txt.
+9to5google.com
+capgemini.com
+chatgpt.site
+claudemcpcontent.com
+googledomains.com
+openai.org
+openaire.eu
+successtogether.net
+togetter.com
+googll.store
