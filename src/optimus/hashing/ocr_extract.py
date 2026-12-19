@@ -10,6 +10,8 @@ from urllib.parse import unquote, urlparse
 import cv2
 import numpy as np
 
+from optimus.hashing import lookalike_evidence
+
 # Lookalike detection lives in its own module; re-exported for callers here.
 from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
 from optimus.hashing.lookalike import is_lookalike as is_lookalike
@@ -141,9 +143,7 @@ _DISCORD_RISKY_PATH = re.compile(r"^/(?:api/(?:v\d+/)?)?(?:oauth2|invite)\b", re
 # Signals strong enough that a link beside them is a real scam pattern. Weak
 # marketing words (free, team, support, limited) next to a link are how
 # ordinary screenshots look, so on their own they earn only a small bonus.
-_STRONG_FOR_URL: frozenset[str] = frozenset(
-    {"claim", "credentials", "wallet", "scam_phrase", "crypto_address"}
-)
+_STRONG_FOR_URL: frozenset[str] = lookalike_evidence.STRONG_TEXT
 _URL_BONUS_STRONG = 3
 _URL_BONUS_WEAK = 1
 
@@ -346,10 +346,13 @@ def find_phishing_signals(
     - URLs on exact official hosts (perplexity.ai, discord.com, ...) earn no
       URL bonus; subdomains, user-content hosts (Google, Hugging Face) and
       Discord invite/authorization links do. Lookalikes are scored next
-    - +3 if signals co-occur with a lookalike domain
+    - +3 if signals co-occur with a lookalike domain. A lookalike URL earns
+      the URL bonus above only when its evidence is strong or corroborated
+      (see ``lookalike_evidence``), so a guessed one is counted once
+    - the lookalike rules that fired are appended as signals, unscored
     """
     if not text:
-        return [], 0, "none"
+        return lookalike_evidence.rule_signals(lookalikes or []), 0, "none"
     # Match on the Latin skeleton: "cl\u200baim", "\u0441laim" (Cyrillic) and
     # "cl\u00e1im" must all still read as "claim".
     text = latin_skeleton(text)
@@ -372,10 +375,13 @@ def find_phishing_signals(
 
     # URL-signal correlation: scam text + an unfamiliar link = higher risk,
     # by how strong the text is.
-    if matched and _has_untrusted_url(urls):
+    lookalikes = lookalikes or []
+    guessed = {entry["url"] for entry in lookalikes if not lookalike_evidence.counts_as_link(entry)}
+    if matched and _has_untrusted_url([url for url in urls or [] if url not in guessed]):
         score += _URL_BONUS_STRONG if seen & _STRONG_FOR_URL else _URL_BONUS_WEAK
     if matched and lookalikes:
         score += 3
+    matched.extend(rule for rule in lookalike_evidence.rule_signals(lookalikes) if rule not in seen)
 
     risk_level = "none"
     for threshold, level in _RISK_THRESHOLDS:
@@ -471,9 +477,9 @@ def analyze_image(image_bytes: bytes, *, timeout: float | None = None) -> dict[s
         domain = normalize_domain(url)
         if not domain:
             continue
-        target = is_lookalike(domain)
-        if target:
-            lookalikes.append({"domain": domain, "impersonating": target, "url": url})
+        entry = lookalike_evidence.lookalike_entry(url, domain)
+        if entry:
+            lookalikes.append(entry)
     signals, score, risk_level = find_phishing_signals(text, urls=urls, lookalikes=lookalikes)
     return {
         "text": text,
