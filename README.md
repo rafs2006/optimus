@@ -142,7 +142,8 @@ match**, or a match too weak to reach a moderator on its own, get a second
 look: an **OCR + QR risk scan** reads the text out of the
 image (Tesseract), decodes QR codes (decode only — payloads are never fetched),
 repairs defanged URLs (`hxxps://`, `perplexity[.]com`), flags lookalikes of
-official AI-company domains, and scores phishing signals (credential harvesting,
+official AI-company domains (weighted by how clear the impersonation is; the
+brands' own domains are not flagged), and scores phishing signals (credential harvesting,
 wallet connect prompts, crypto addresses, urgency language). Weak marketing
 words beside a link, and links to official domains, are kept below the bar so
 ordinary screenshots don't fill the queue. High/critical

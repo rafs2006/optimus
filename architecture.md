@@ -440,6 +440,11 @@ the plan is versioned with the code.
   ships trail IDs to moderation or a gateway-side delete outside moderation's
   rate budget? And do the 5 s / 30 s passes catch Discord's in-flight purge
   misses in practice (`optimus_ban_leftovers_total` on live traffic)?
+- Since #106 a weak lookalike (near miss or OCR reading) floors a scan at high
+  only beside strong scam text, a lure word in its host, or a QR payload, so
+  `visit perp1exity.ai` alone scores none, and the short brands grok, meta and
+  x take no near miss (`metta.ai` is clean). Is that the right trade on live
+  traffic once the OCR/QR lane is measured (item 1)?
 - Is `simple` mode a permanent supported path or a demo? If permanent, it
   deserves its own capacity note in `docs/capacity.md` (currently focused on
   distributed).
@@ -448,7 +453,7 @@ the plan is versioned with the code.
 
 - Event contracts: [`src/optimus/contracts/events.py`](src/optimus/contracts/events.py)
 - Bus (JetStream / in-process): [`src/optimus/bus/`](src/optimus/bus/)
-- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/); the risk-scan child and its parent-side sandbox live in [`src/optimus/services/detection/`](src/optimus/services/detection/) (`riskscan_child.py`, `riskscan_sandbox.py`, since #84)
+- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/); lookalike detection is `lookalike.py` (strong and weak rules), `brand_owned.py` (owner and tenant zones) and `lookalike_evidence.py` (how much a hit weighs in the risk score, since #106); the risk-scan child and its parent-side sandbox live in [`src/optimus/services/detection/`](src/optimus/services/detection/) (`riskscan_child.py`, `riskscan_sandbox.py`, since #84)
 - Services: [`src/optimus/services/`](src/optimus/services/)
 - Code more than one service needs (review cards, permissions, failures, outcomes, audit reasons): [`src/optimus/shared/`](src/optimus/shared/). Services never import each other; CI enforces that with `lint-imports` and caps file and function size with `scripts/check_structure.py` (since #80). Since #83 the file-size ceilings cover every `*.py` file git knows about (application code, tests, scripts and benchmarks; applied Alembic revisions in `migrations/versions/` are exempt), while function size and complexity stay scoped to `src/optimus`; an oversized file is split by domain, one concern per module. Agent rules are in [`AGENTS.md`](AGENTS.md); see [`docs/architecture.md`](docs/architecture.md#code-boundaries-and-size)
 - Core resilience (circuit, ratelimit, idempotency, readiness): [`src/optimus/core/`](src/optimus/core/)
@@ -498,3 +503,5 @@ the plan is versioned with the code.
 <!-- decision:rafs2006/optimus#87 --> Applied: an own-list `AMBIGUOUS` match is queued for review like a `SCAM` one and counts for the spread rule (default now 2 channels), the OCR/QR risk scan runs on every image whose hash result alone stays below the server's queue bar, and an own-list match plus a critical risk finding auto-acts as `match_and_risk` - from #87.
 
 <!-- decision:rafs2006/optimus#89 --> Applied: after a ban, a 5-minute in-memory trail of message IDs (no content) lets the bot delete the uploader's messages Discord's ban purge missed, at most 25 per ban through the moderation executor's rate budget, in `simple` mode only - from #89.
+
+<!-- decision:rafs2006/optimus#106 --> Applied: a lookalike domain's evidence decides its weight: strong rules or a lure word in the host floor the OCR/QR scan at high, a weak near miss or OCR reading floors only beside a second signal, and brand-owned hosts are split into trusted owner zones and tenant zones whose tenant labels are judged as new hosts - from #106.

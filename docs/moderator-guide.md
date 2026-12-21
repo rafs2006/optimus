@@ -268,7 +268,9 @@ channel. Read it in this order and stop as soon as you have an answer.
    out of the queue. Discord invite and app-authorization links, subdomains,
    and pages anyone can publish (Google Forms/Sites, Hugging Face) still do. What does raise a card is a claim/redeem prompt, a login
    or wallet request, a known scam phrase or a crypto address, especially
-   beside an unfamiliar link, or any lookalike domain.
+   beside an unfamiliar link, or a lookalike domain that spells the brand out
+   (`perplexity-claim.com`, a homoglyph) or carries a lure word. A near miss
+   such as `perp1exity.ai` raises a card only beside scam text or in a QR code.
 3. **Matched hash** and **Confidence** — present when it *did* match. A match
    against a hash your own team added is the strongest signal on the card.
 4. **Source** — if it says the global database, nothing has been done and
@@ -289,7 +291,10 @@ What the OCR lane is scoring, and what to look for yourself:
   service asks for credentials via a screenshot.
 - **Lookalike domains** — a character swapped, a bracket added, an extra
   hyphen. The scan flags impersonations of well-known AI and crypto brands, but
-  read the URL in the image yourself; it is often the fastest tell.
+  read the URL in the image yourself; it is often the fastest tell. A lone near
+  miss is not enough to send you a card, and short brands (Grok, Meta, X) get no
+  near-miss check, so read the URL yourself even when the card lists no
+  lookalike.
 - **Urgency plus a deadline** — "first 100 users", "expires today", a countdown
   baked into the picture.
 - **Free Nitro / Steam gift / exchange-balance screenshots.** These are
