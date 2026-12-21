@@ -15,6 +15,8 @@ from optimus.hashing import lookalike_evidence
 # Lookalike detection lives in its own module; re-exported for callers here.
 from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
 from optimus.hashing.lookalike import is_lookalike as is_lookalike
+from optimus.hashing.markdown_marks import READING_BREAK, read_marks
+from optimus.hashing.obfuscated_words import deobfuscated_readings
 from optimus.hashing.ocr_metrics import record_ocr_run
 from optimus.hashing.ocr_tesseract import _ocr_confident_text, _ocr_simple, _preprocess_variants
 from optimus.hashing.unicode_fold import fold_text, latin_skeleton
@@ -85,6 +87,12 @@ _PHRASE_RULES: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     ("scam_phrase", 3, re.compile(r"steam\s+giveaway", re.I)),
     ("scam_phrase", 3, re.compile(r"connect\s+your\s+wallet", re.I)),
 )
+
+
+def signal_rule_patterns() -> tuple[re.Pattern[str], ...]:
+    """Every signal and phrase rule's pattern, for checks that track them."""
+    return tuple(pattern for _, _, pattern in _SIGNAL_RULES + _PHRASE_RULES)
+
 
 # Risk level thresholds based on total score.
 _RISK_THRESHOLDS: tuple[tuple[int, str], ...] = (
@@ -288,7 +296,10 @@ def find_phishing_signals(
         return lookalike_evidence.rule_signals(lookalikes or []), 0, "none"
     # Match on the Latin skeleton: "cl\u200baim", "\u0441laim" (Cyrillic) and
     # "cl\u00e1im" must all still read as "claim".
-    text = latin_skeleton(text)
+    text = read_marks(latin_skeleton(text), [pattern for _, _, pattern in _PHRASE_RULES])
+    # Also read "C l a i m", "F.R.E.E" and "fr33 N1tro" as the words they
+    # spell; added to the text as written, so no rule stops matching.
+    text += READING_BREAK + deobfuscated_readings(text)
 
     matched: list[str] = []
     seen: set[str] = set()
