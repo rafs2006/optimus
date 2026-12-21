@@ -144,7 +144,9 @@ image (Tesseract), decodes QR codes (decode only — payloads are never fetched)
 repairs defanged URLs (`hxxps://`, `perplexity[.]com`), flags lookalikes of
 official AI-company domains (weighted by how clear the impersonation is; the
 brands' own domains are not flagged), and scores phishing signals (credential harvesting,
-wallet connect prompts, crypto addresses, urgency language). Weak marketing
+wallet connect prompts, crypto addresses, urgency language), including wording
+hidden by Discord formatting, spelled out letter by letter, or written in
+leetspeak. Weak marketing
 words beside a link, and links to official domains, are kept below the bar so
 ordinary screenshots don't fill the queue. High/critical
 findings go to the **mod queue as ambiguous** with the evidence on the review
