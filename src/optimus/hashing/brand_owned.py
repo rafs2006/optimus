@@ -268,11 +268,13 @@ OWNER_ZONES: frozenset[str] = frozenset(
         "cohere.ai",
         "together.xyz",
         # Established companies one edit from a brand: Groq (AI inference),
-        # data.ai (formerly App Annie), Replicated, Coherent Corp.
+        # data.ai (formerly App Annie), Replicated, Coherent Corp., OpenAL
+        # (the open audio library, openal.org).
         "groq.com",
         "data.ai",
         "replicated.com",
         "coherent.com",
+        "openal.org",
         # Established domains whose name equals a brand's first label.
         "x.com",
         "meta.com",

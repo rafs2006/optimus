@@ -24,6 +24,10 @@ THIRD_PARTY = [
     "docs.replicated.com",
     "coherent.com",
     "docs.coherent.com",
+    "openal.org",
+    "login.openal.org",
+    "help.openal.org",
+    "support.openal.org",
 ]
 
 
@@ -40,6 +44,8 @@ def test_established_third_party_domains_are_clean(host: str) -> None:
         ("login.cohere-claim.com", "cohere.com"),
         ("api.gr0k.com", "grok.com"),
         ("help.rneta.ai", "meta.ai"),
+        ("0penal.org", "openai.com"),
+        ("login.0pena1.org", "openai.com"),
     ],
 )
 def test_near_misses_of_the_brands_stay_flagged(host: str, brand: str) -> None:
