@@ -1,10 +1,10 @@
 """Tests for OCR hardening: preprocessing, URL repair, phishing signals."""
 
 from optimus.hashing.ocr_extract import (
-    _preprocess_variants,
     _repair_urls,
     find_phishing_signals,
 )
+from optimus.hashing.ocr_tesseract import _preprocess_variants
 
 
 def test_repair_urls_defanged():
@@ -134,7 +134,7 @@ def test_preprocess_variants_normalize_longest_edge_both_directions():
     """Every image, large or small, is normalised to the same longest edge."""
     import numpy as np
 
-    from optimus.hashing.ocr_extract import _MAX_OCR_DIM
+    from optimus.hashing.ocr_tesseract import _MAX_OCR_DIM
 
     for shape in ((120, 300, 3), (756, 1148, 3), (3000, 1000, 3)):
         variants = _preprocess_variants(np.random.randint(0, 255, shape, dtype=np.uint8))
@@ -174,7 +174,7 @@ def test_extract_text_budget_is_shared_across_every_variant(monkeypatch):
 
     img = np.random.randint(0, 255, (300, 400, 3), dtype=np.uint8)
     encoded = cv2.imencode(".png", img)[1].tobytes()
-    variant_count = len(ocr_extract._preprocess_variants(img))
+    variant_count = len(_preprocess_variants(img))
     assert variant_count >= 3, "expected the multi-pass variant set"
 
     seen: list[float] = []
@@ -241,7 +241,7 @@ def test_preprocess_variants_skips_resize_inside_deadband():
     """
     import numpy as np
 
-    from optimus.hashing.ocr_extract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
+    from optimus.hashing.ocr_tesseract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
 
     longest = _MAX_OCR_DIM - (_OCR_DIM_DEADBAND - 1)
     variants = _preprocess_variants(np.random.randint(0, 255, (900, longest, 3), dtype=np.uint8))
@@ -257,7 +257,7 @@ def test_preprocess_variants_resizes_just_outside_deadband():
     """
     import numpy as np
 
-    from optimus.hashing.ocr_extract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
+    from optimus.hashing.ocr_tesseract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
 
     longest = _MAX_OCR_DIM - _OCR_DIM_DEADBAND
     variants = _preprocess_variants(np.random.randint(0, 255, (900, longest, 3), dtype=np.uint8))
@@ -269,7 +269,7 @@ def test_preprocess_variants_deadband_applies_to_oversized_images_too():
     """The deadband is symmetric: a slightly-too-large image is left alone."""
     import numpy as np
 
-    from optimus.hashing.ocr_extract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
+    from optimus.hashing.ocr_tesseract import _MAX_OCR_DIM, _OCR_DIM_DEADBAND
 
     longest = _MAX_OCR_DIM + (_OCR_DIM_DEADBAND - 1)
     variants = _preprocess_variants(np.random.randint(0, 255, (900, longest, 3), dtype=np.uint8))
@@ -329,7 +329,7 @@ def test_extract_text_records_completion_and_variant_count(monkeypatch):
 
     monkeypatch.setattr(ocr_extract, "_ocr_confident_text", lambda _img, *, timeout: "text")
     encoded = _encoded_image()
-    expected_variants = len(ocr_extract._preprocess_variants(_decode(encoded)))
+    expected_variants = len(_preprocess_variants(_decode(encoded)))
 
     before_outcome = _outcome_count("complete")
     before_count, before_sum = _variants_observed()
