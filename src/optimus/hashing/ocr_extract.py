@@ -10,33 +10,16 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 
+# Lookalike detection lives in its own module; re-exported for callers here.
+from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
+from optimus.hashing.lookalike import is_lookalike as is_lookalike
 from optimus.hashing.ocr_metrics import record_ocr_run
+from optimus.hashing.ocr_tesseract import _ocr_confident_text, _ocr_simple, _preprocess_variants
+from optimus.hashing.unicode_fold import fold_text, latin_skeleton
 
-# Official domains of major AI companies — used for lookalike detection.
-OFFICIAL_AI_DOMAINS: frozenset[str] = frozenset(
-    {
-        "perplexity.ai",
-        "perplexity.com",
-        "openai.com",
-        "chatgpt.com",
-        "anthropic.com",
-        "claude.ai",
-        "google.com",
-        "deepmind.google",
-        "gemini.google.com",
-        "midjourney.com",
-        "stability.ai",
-        "huggingface.co",
-        "mistral.ai",
-        "x.ai",
-        "grok.com",
-        "cohere.com",
-        "meta.ai",
-        "llama.com",
-        "replicate.com",
-        "together.ai",
-    }
-)
+# URL extraction lives in its own module; re-exported for callers here.
+from optimus.hashing.url_extract import HOST_CHAR, URL_TLDS
+from optimus.hashing.url_extract import extract_urls as extract_urls
 
 # Phishing signal engine — weighted rules with risk scoring.
 # Each rule: (category, weight, regex). Higher weight = stronger signal.
@@ -108,33 +91,6 @@ _RISK_THRESHOLDS: tuple[tuple[int, str], ...] = (
     (1, "low"),
 )
 
-# Domain endings a scheme-less address must end in to count as a URL. OCR'd
-# prose is full of "word.word" (a missed space after a full stop, "e.g",
-# file names); requiring a real ending keeps those from scoring as links.
-# Covers the common generic endings, the country codes scam links lean on, and
-# the cheap endings phishing kits favour. Addresses with http(s):// or www.
-# match whatever their ending.
-_URL_TLDS = (
-    "com|net|org|edu|gov|info|biz|io|ai|co|me|gg|app|dev|xyz|top|site|online|"
-    "shop|store|live|link|click|lol|fun|vip|pro|club|tech|space|website|icu|"
-    "buzz|rest|cfd|sbs|monster|cyou|bond|life|world|today|news|support|help|"
-    "gift|gifts|money|finance|digital|network|cloud|tk|ml|ga|cf|gq|cc|ws|to|"
-    "ly|sh|so|tv|us|uk|ru|cn|in|de|fr|br|ua|pl|nl|eu|ca|au|jp|kr|ir|tr|vn|id"
-)
-
-# What a scheme-less address may end in: any two letters (every country code,
-# which covers shorteners like goo.gl, is.gd, rb.gy and phishing on .lt, .es
-# ...), or one of the longer endings above, plus forms.gle. Kept separate from
-# _URL_TLDS so the defang rejoins below stay on the curated list.
-_URL_ENDINGS = r"[a-z]{2}|" + "|".join(t for t in _URL_TLDS.split("|") if len(t) > 2) + "|gle"
-
-_URL_RE = re.compile(
-    r"https?://[^\s<>'\"]+"
-    r"|www\.[^\s<>'\"]+"
-    r"|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:" + _URL_ENDINGS + r")\b(?:/[^\s<>'\"]*)?",
-    re.IGNORECASE,
-)
-
 # OCR defang patterns — scammers break URLs to evade detection. Only explicit
 # tricks are rejoined. A spaced-out dot is closed only when a real domain
 # ending follows ("openai . com"); text is never otherwise collapsed --
@@ -142,16 +98,27 @@ _URL_RE = re.compile(
 # "URL" and sent ordinary screenshots to the mod queue.
 _DEFANG_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hxxps?://", re.I), "https://"),
+    # Ideographic full stops are IDNA label separators, but also CJK sentence
+    # punctuation: rejoined only in front of a real domain ending.
+    (re.compile(r"[\u3002\uff61](?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     (re.compile(r"\s*\[\.\]\s*"), "."),
     (re.compile(r"\s*\(\.\)\s*"), "."),
     (re.compile(r"\s*[\[(]dot[\])]\s*", re.I), "."),
-    (re.compile(r"\s+dot\s+(?=(?:" + _URL_TLDS + r")\b)", re.I), "."),
+    (re.compile(r"\s+dot\s+(?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     # Space *before* the dot is an OCR split ("openai . com"); a dot followed
     # only by a space is a sentence end ("Thanks. Support is ...") and is kept.
-    (re.compile(r"\s+\.\s*(?=(?:" + _URL_TLDS + r")\b)", re.I), "."),
+    (re.compile(r"\s+\.\s*(?=(?:" + URL_TLDS + r")\b)", re.I), "."),
     # "openai.com / login" -> "openai.com/login", only right after an ending.
-    (re.compile(r"\b(" + _URL_TLDS + r")\s+/\s*", re.I), r"\1/"),
+    (re.compile(r"\b(" + URL_TLDS + r")\s+/\s*", re.I), r"\1/"),
 )
+
+# Hyphen lookalikes (OCR output, verbatim QR text) inside a word. Read both
+# ways by _repair_urls: as "-", so "perplexity\u2010claim.com" stays one host,
+# and as a break, so "grok-free.app\u2010perplexity-claim.com" still yields
+# the lure it ends with. Prose dashes between spaces ("pages 10\u201312 \u2013
+# see") never match; the em dash and horizontal bar are punctuation and are
+# not hyphen lookalikes ("Visit\u2014openai.com").
+_HYPHEN_LOOKALIKE = re.compile(f"[\u2010-\u2013\u2212\u30fc](?<={HOST_CHAR}.)(?={HOST_CHAR})")
 
 # Sites whose appearance in a screenshot is not, by itself, a reason for
 # suspicion: the official AI sites (which the lookalike check protects) and
@@ -182,68 +149,8 @@ _URL_BONUS_WEAK = 1
 
 
 # ---------------------------------------------------------------------------
-# Image preprocessing
+# OCR over an image
 # ---------------------------------------------------------------------------
-
-# The dimension every image is normalised to before OCR: large images are
-# shrunk to it (bounding the work passed to each Tesseract invocation even for
-# a valid but hostile image), and smaller ones are enlarged to it.  Enlarging
-# matters as much as shrinking: scam posts are routinely collages of several
-# UI screenshots tiled into one attachment, so the glyphs that carry the
-# payload (the promo domain, the promo code) are only a handful of pixels tall
-# in an image whose overall dimensions look perfectly adequate.  Tesseract
-# reads those as noise at native scale and resolves them once upscaled.
-_MAX_OCR_DIM = 1600
-
-# Tolerance around _MAX_OCR_DIM within which normalisation is skipped entirely.
-# Resizing an image whose longest edge is already 1590px to exactly 1600px is a
-# full INTER_CUBIC pass over every pixel to buy a 0.6% scale change -- far too
-# small to resolve a glyph that was unreadable before, so it is pure cost.
-# Screenshots cluster on stock display widths, which puts a real share of real
-# traffic just inside this band.
-_OCR_DIM_DEADBAND = 32
-
-
-def _preprocess_variants(img: np.ndarray) -> list[np.ndarray]:
-    """Build 2-3 deterministic preprocessing variants for multi-pass OCR.
-
-    Tesseract accuracy varies with image quality; running multiple
-    variants and deduplicating the text catches more real content.
-    """
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-
-    # Normalise toward _MAX_OCR_DIM in both directions. Shrinking uses INTER_AREA
-    # (correct for decimation); enlarging uses INTER_CUBIC (smoother glyph edges,
-    # which is what Tesseract keys on). Done on the grayscale image so the
-    # interpolation cost is paid on one channel rather than three.
-    h, w = gray.shape[:2]
-    longest = max(h, w)
-    if longest > 0 and abs(longest - _MAX_OCR_DIM) >= _OCR_DIM_DEADBAND:
-        scale = _MAX_OCR_DIM / longest
-        gray = cv2.resize(
-            gray,
-            (max(1, round(w * scale)), max(1, round(h * scale))),
-            interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC,
-        )
-
-    variants: list[np.ndarray] = [gray]
-
-    # CLAHE contrast enhancement — helps with low-contrast screenshots.
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    variants.append(clahe.apply(gray))
-
-    # Otsu binary — helps with text on noisy/photo backgrounds.
-    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    variants.append(otsu)
-
-    return variants
-
-
-# ---------------------------------------------------------------------------
-# OCR with confidence filtering
-# ---------------------------------------------------------------------------
-
-_MIN_CONFIDENCE = 50  # drop tokens below this confidence
 
 # Wall-clock budget shared by *all* preprocessing variants of one image. It has
 # to accommodate the whole set: a single variant of a 1600px image costs ~2.5s,
@@ -251,31 +158,6 @@ _MIN_CONFIDENCE = 50  # drop tokens below this confidence
 # design -- the first variant consumes it and the CLAHE/Otsu passes, which are
 # the ones that rescue low-contrast dark-mode screenshots, never run at all.
 _OCR_TOTAL_TIMEOUT_SECONDS = 8.0
-
-
-def _ocr_confident_text(img: np.ndarray, *, timeout: float) -> str:
-    """Run OCR with per-word confidence filtering via image_to_data."""
-    import pytesseract
-
-    data = pytesseract.image_to_data(
-        img,
-        output_type=pytesseract.Output.DICT,
-        config="--oem 3 --psm 6",
-        timeout=timeout,
-    )
-    lines: dict[int, list[str]] = {}
-    for i, conf in enumerate(data["conf"]):
-        if int(conf) >= _MIN_CONFIDENCE and data["text"][i].strip():
-            line_num = data["line_num"][i]
-            lines.setdefault(line_num, []).append(data["text"][i])
-    return "\n".join(" ".join(words) for words in lines.values()).strip()
-
-
-def _ocr_simple(img: np.ndarray, *, timeout: float) -> str:
-    """Fallback: plain image_to_string without confidence data."""
-    import pytesseract
-
-    return str(pytesseract.image_to_string(img, config="--oem 3 --psm 11", timeout=timeout)).strip()
 
 
 def extract_text(image_bytes: bytes, *, timeout: float | None = None) -> str:
@@ -337,14 +219,37 @@ def extract_text(image_bytes: bytes, *, timeout: float | None = None) -> str:
 def _repair_urls(text: str) -> str:
     """Repair common OCR artifacts in URLs that scammers use to evade detection.
 
-    Handles: hxxps://, [.], (.), [dot], " dot " and spaces around a dot when a
-    real domain ending follows ("openai . com"). Everything else is left
-    as-is: ordinary sentences must not be glued into URL-shaped strings.
+    Folds Unicode first (zero-width characters, fullwidth forms; see
+    unicode_fold). Handles: hxxps://, [.], (.), [dot], " dot ", and an
+    ideographic full stop or spaces around a dot when a real domain ending
+    follows ("openai . com"). Everything else is left as-is: ordinary
+    sentences must not be glued into URL-shaped strings.
+
+    Text with a hyphen lookalike inside a word is returned twice, one line
+    per reading (see _HYPHEN_LOOKALIKE), so URLs from both are extracted.
+    An ideographic stop left between two host characters adds one more
+    reading with it as a dot, as a browser reads it ("perplexity\u3002claim.com").
+
+    The result is for URL extraction only: the readings are joined by
+    newlines, so score signals and show text on the original, never on this.
     """
-    result = text
-    for pattern, replacement in _DEFANG_REPLACEMENTS:
-        result = pattern.sub(replacement, result)
-    return result
+    folded = fold_text(text)
+    joined = _HYPHEN_LOOKALIKE.sub("-", folded)
+    variants = [joined] if joined == folded else [joined, _HYPHEN_LOOKALIKE.sub(" ", folded)]
+    repaired = []
+    for result in variants:
+        for pattern, replacement in _DEFANG_REPLACEMENTS:
+            result = pattern.sub(replacement, result)
+        repaired.append(result)
+        dotted = _HOST_STOP.sub(".", result)
+        if dotted != result:
+            repaired.append(dotted)
+    return "\n".join(repaired)
+
+
+# An ideographic stop with an ASCII host character on each side: CJK prose
+# has CJK text around its stops, so only a host joined this way is re-read.
+_HOST_STOP = re.compile(r"(?<=[A-Za-z0-9-])[\u3002\uff61](?=[A-Za-z0-9])")
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +278,9 @@ def find_phishing_signals(
     """
     if not text:
         return [], 0, "none"
+    # Match on the Latin skeleton: "cl\u200baim", "\u0441laim" (Cyrillic) and
+    # "cl\u00e1im" must all still read as "claim".
+    text = latin_skeleton(text)
 
     matched: list[str] = []
     seen: set[str] = set()
@@ -432,18 +340,6 @@ def _has_untrusted_url(urls: list[str] | None) -> bool:
     return any(not _is_trusted_url(url) for url in urls or ())
 
 
-def extract_urls(text: str) -> list[str]:
-    """Extract URLs from text. Returns deduplicated, ordered list."""
-    seen: set[str] = set()
-    urls: list[str] = []
-    for match in _URL_RE.finditer(text):
-        url = match.group().rstrip(".,;:!?)")
-        if url not in seen:
-            seen.add(url)
-            urls.append(url)
-    return urls
-
-
 def normalize_domain(url: str) -> str:
     """Extract the bare domain from a URL: lowercase, strip www., punycode."""
     if not url.startswith(("http://", "https://")):
@@ -458,51 +354,6 @@ def normalize_domain(url: str) -> str:
         return domain.encode("idna").decode("ascii")
     except (UnicodeError, ValueError):
         return ""
-
-
-def is_lookalike(domain: str, official: frozenset[str] = OFFICIAL_AI_DOMAINS) -> str | None:
-    """Return the official domain this domain is impersonating, or None.
-
-    Detects: exact match (safe), lookalike characters, suspicious
-    prefixes/suffixes, and TLD swaps.
-    """
-    domain = domain.lower().strip()
-    if not domain:
-        return None
-
-    # An official domain or one of its subdomains is safe. Settled for every
-    # official domain before any lookalike rule runs, so that for example
-    # ``chatgpt.openai.com`` is not reported as impersonating ``chatgpt.com``.
-    if domain in official or any(domain.endswith("." + real) for real in official):
-        return None
-
-    # Sorted: a set's order changes from one process to the next, and so did
-    # the domain named as impersonated when more than one qualifies.
-    for real in sorted(official):
-        real_sld = real.split(".")[0]
-        domain_sld = domain.split(".")[0]
-        if len(real_sld) >= 5 and real_sld in domain_sld and domain != real:
-            return real
-        if domain_sld == real_sld and domain != real:
-            return real
-        if _levenshtein(domain, real) <= 2 and len(real) >= 6:
-            return real
-
-    return None
-
-
-def _levenshtein(a: str, b: str) -> int:
-    if len(a) < len(b):
-        a, b = b, a
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a):
-        curr = [i + 1]
-        for j, cb in enumerate(b):
-            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (ca != cb)))
-        prev = curr
-    return prev[-1]
 
 
 def analyze_image(image_bytes: bytes, *, timeout: float | None = None) -> dict[str, Any]:
