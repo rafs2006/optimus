@@ -1,0 +1,29 @@
+# Lure hosts that must stay caught: host, the brand it impersonates, and
+# whether the hit is strong (floors a scan alone) or weak (needs a second signal).
+perplexity-gift.com	perplexity.ai	strong
+perplexitygift.com	perplexity.ai	strong
+perplexitypro-gift.com	perplexity.ai	strong
+perplexity.claim-gift.com	perplexity.ai	weak
+perplexity.ai.claim.com	perplexity.ai	strong
+perplexity.ai.claim-pro.com	perplexity.ai	strong
+perp1exity.ai	perplexity.ai	weak
+perpIexity.ai	perplexity.ai	weak
+ｐｅｒｐｌｅｘｉｔｙ-gift.com	perplexity.ai	strong
+perplexity。claim.com	perplexity.ai	weak
+perplexity。ai。gift-pro。com	perplexity.ai	strong
+0penai-claim.com	openai.com	weak
+0pen-ai.com	openai.com	weak
+c1aude.ai	claude.ai	weak
+rnidjourney.com	midjourney.com	weak
+anthroplc.com	anthropic.com	weak
+openai-com.verify-login.net	openai.com	weak
+perplexity-pro.web.app	perplexity.ai	strong
+claude-max.vercel.app	claude.ai	strong
+perplexiti.storage.googleapis.com	perplexity.ai	weak
+gemini-free.firebaseapp.com	gemini.google.com	strong
+chatgpt-plus.pages.dev	chatgpt.com	strong
+grok-premium.netlify.app	grok.com	strong
+pеrplexity.ai	perplexity.ai	strong
+оpenai.com	openai.com	strong
+clаude.ai	claude.ai	strong
+xn--prplexity-g0h.ai	perplexity.ai	strong

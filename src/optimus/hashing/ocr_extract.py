@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import cv2
 import numpy as np
+
+from optimus.hashing import lookalike_evidence
 
 # Lookalike detection lives in its own module; re-exported for callers here.
 from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
@@ -20,6 +22,7 @@ from optimus.hashing.unicode_fold import fold_text, latin_skeleton
 # URL extraction lives in its own module; re-exported for callers here.
 from optimus.hashing.url_extract import HOST_CHAR, URL_TLDS
 from optimus.hashing.url_extract import extract_urls as extract_urls
+from optimus.hashing.url_path import as_http_url, routed_path
 
 # Phishing signal engine — weighted rules with risk scoring.
 # Each rule: (category, weight, regex). Higher weight = stronger signal.
@@ -141,9 +144,7 @@ _DISCORD_RISKY_PATH = re.compile(r"^/(?:api/(?:v\d+/)?)?(?:oauth2|invite)\b", re
 # Signals strong enough that a link beside them is a real scam pattern. Weak
 # marketing words (free, team, support, limited) next to a link are how
 # ordinary screenshots look, so on their own they earn only a small bonus.
-_STRONG_FOR_URL: frozenset[str] = frozenset(
-    {"claim", "credentials", "wallet", "scam_phrase", "crypto_address"}
-)
+_STRONG_FOR_URL: frozenset[str] = lookalike_evidence.STRONG_TEXT
 _URL_BONUS_STRONG = 3
 _URL_BONUS_WEAK = 1
 
@@ -274,10 +275,13 @@ def find_phishing_signals(
     - URLs on exact official hosts (perplexity.ai, discord.com, ...) earn no
       URL bonus; subdomains, user-content hosts (Google, Hugging Face) and
       Discord invite/authorization links do. Lookalikes are scored next
-    - +3 if signals co-occur with a lookalike domain
+    - +3 if signals co-occur with a lookalike domain. A lookalike URL earns
+      the URL bonus above only when its evidence is strong or corroborated
+      (see ``lookalike_evidence``), so a guessed one is counted once
+    - the lookalike rules that fired are appended as signals, unscored
     """
     if not text:
-        return [], 0, "none"
+        return lookalike_evidence.rule_signals(lookalikes or []), 0, "none"
     # Match on the Latin skeleton: "cl\u200baim", "\u0441laim" (Cyrillic) and
     # "cl\u00e1im" must all still read as "claim".
     text = latin_skeleton(text)
@@ -300,10 +304,13 @@ def find_phishing_signals(
 
     # URL-signal correlation: scam text + an unfamiliar link = higher risk,
     # by how strong the text is.
-    if matched and _has_untrusted_url(urls):
+    lookalikes = lookalikes or []
+    guessed = {entry["url"] for entry in lookalikes if not lookalike_evidence.counts_as_link(entry)}
+    if matched and _has_untrusted_url([url for url in urls or [] if url not in guessed]):
         score += _URL_BONUS_STRONG if seen & _STRONG_FOR_URL else _URL_BONUS_WEAK
     if matched and lookalikes:
         score += 3
+    matched.extend(rule for rule in lookalike_evidence.rule_signals(lookalikes) if rule not in seen)
 
     risk_level = "none"
     for threshold, level in _RISK_THRESHOLDS:
@@ -329,7 +336,7 @@ def _is_trusted_url(url: str) -> bool:
     if not domain or domain not in _NO_BONUS_HOSTS:
         return False
     if domain in _DISCORD_HOSTS:
-        path = urlparse(url if url.startswith(("http://", "https://")) else "http://" + url).path
+        path = routed_path(urlparse(as_http_url(url)).path)
         if _DISCORD_RISKY_PATH.match(path):
             return False
     return True
@@ -340,16 +347,42 @@ def _has_untrusted_url(urls: list[str] | None) -> bool:
     return any(not _is_trusted_url(url) for url in urls or ())
 
 
+# Label separators IDNA maps to ".", so each can end a fully qualified host.
+_ROOT_DOTS = ".\u3002\uff0e\uff61"
+
+
+# Code points a browser refuses in a domain once it is percent-decoded
+# (WHATWG "forbidden domain code point"): C0 controls, space, DEL and these.
+_FORBIDDEN_HOST_CHARS = frozenset("#%/:<>?@[\\]^|") | {chr(c) for c in range(0x21)} | {"\x7f"}
+
+
+def _decode_host(host: str) -> str:
+    """Percent-decode ``host`` as a browser does; "" if it would refuse it."""
+    if "%" not in host:
+        return host
+    host = unquote(host, errors="strict")
+    if _FORBIDDEN_HOST_CHARS.intersection(host):
+        return ""
+    return host
+
+
 def normalize_domain(url: str) -> str:
-    """Extract the bare domain from a URL: lowercase, strip www., punycode."""
-    if not url.startswith(("http://", "https://")):
-        url = "http://" + url
+    """Extract the bare domain from a URL: lowercase, strip www., punycode.
+
+    The host is the one a browser opens: a backslash ends it like a slash,
+    and a percent-encoded host (``%70erplexity-claim.com``) is decoded, or
+    read as no host at all if the browser would refuse it. The trailing root
+    dot of a fully qualified host ("openai.com.") is dropped: browsers and
+    DNS open it as the same host. So are the ideographic and fullwidth stops
+    IDNA maps to it ("openai.com\u3002"), and a bare "www." stays empty
+    rather than reading as the host "www".
+    """
     try:
-        domain = urlparse(url).hostname
+        domain = urlparse(as_http_url(url)).hostname
         if domain is None:
             return ""
-        domain = domain.lower()
-        if domain.startswith("www."):
+        domain = _decode_host(domain).lower().rstrip(_ROOT_DOTS)
+        if domain.startswith("www.") or domain == "www":
             domain = domain[4:]
         return domain.encode("idna").decode("ascii")
     except (UnicodeError, ValueError):
@@ -373,9 +406,9 @@ def analyze_image(image_bytes: bytes, *, timeout: float | None = None) -> dict[s
         domain = normalize_domain(url)
         if not domain:
             continue
-        target = is_lookalike(domain)
-        if target:
-            lookalikes.append({"domain": domain, "impersonating": target, "url": url})
+        entry = lookalike_evidence.lookalike_entry(url, domain)
+        if entry:
+            lookalikes.append(entry)
     signals, score, risk_level = find_phishing_signals(text, urls=urls, lookalikes=lookalikes)
     return {
         "text": text,

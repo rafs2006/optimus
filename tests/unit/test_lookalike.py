@@ -73,7 +73,6 @@ LEGIT_HOSTS = [
     "api.together.xyz",
     "api.cohere.ai",
     "registry.ollama.ai",
-    "cdn.midjourney.app",
 ]
 
 
