@@ -204,6 +204,63 @@ expiry, kills the child's whole process group, Tesseract included. The child's
 output and pytesseract's temporary files live in a private directory that the
 parent removes afterwards, also when the child was killed mid-scan.
 
+Animated images (GIF, animated WebP, APNG) are read on the frames a viewer
+sees, not only on frame 0, which is all OpenCV decodes. The scan has two
+stages. Stage one scans every image exactly as a still: OpenCV's decode, the
+full OCR budget, one QR pass. If that reaches high or critical, it is the
+result and no frame is surveyed. Otherwise a header check
+([`hashing/frame_select.py`](../src/optimus/hashing/frame_select.py)) tells
+an animation from a still; where it cannot parse a GIF it answers "maybe" and
+lets the decoder decide. For an animation, stage two surveys the frames within
+3 s, recording each frame's display time and whether it is near-blank, and
+renders at most three frames after frame 0, one at a time and strongest claim
+first: the ones shown longest, counting the last frame of an animation that
+does not loop forever as held. Frames are clipped to the image's logical
+screen, as a browser shows them; canvases up to the 48 MP the hash decoder
+admits are read, and frames over 24 MP are rendered scaled down to it. An
+unreadable frame after the first ends the animation there, as it does in a
+browser.
+[`detection/riskscan_frames.py`](../src/optimus/services/detection/riskscan_frames.py)
+gives these frames an OCR budget of their own, the size of the still scan's
+(half to the strongest claim, the rest split, unused time rolling over). QR
+runs on the first of them; later ones get a pass only up to 4 MP and while the
+QR time so far, plus the last pass's, fits 6 s, which is a prediction rather
+than a hard limit. The sandboxed child passes a deadline to the scan on two
+clocks, its wall timeout and its own CPU limit (`RLIMIT_CPU`), each less a
+4 s margin: stage two starts only with at least 10 s left on both, and starts
+no OCR share or QR pass that either cannot fit. Its QR passes run on one
+OpenCV thread, so their CPU time is no more than their wall time, and are
+costed at 0.45 s per megapixel, above the worst measured (0.42 s on binary
+noise). A slow still scan thus leaves the result to stage one instead of
+getting the child killed. The
+result is the stronger of the two stages, a tie going to stage one, so the
+animated scan never returns less than the still scan. Near-blank opening
+frames flashed for at most 100 ms before a frame held 2 s or more add the
+`decoy_frame` signal: one point, so never high on its own and never a lift
+into critical. Any failure in stage two leaves stage one's result.
+
+Known limits:
+
+- Frames past the 3 s survey are not read; a 10,000-frame GIF is cut off about
+  a third of the way in.
+- The card shows one frame's findings, so text split across frames is not
+  combined.
+- At most three frames after frame 0 are read, chosen by display time, so a
+  later frame with the text loses to three harmless frames shown longer.
+- When the still scan of frame 0 leaves less than 10 s of the child's wall
+  clock or CPU time, the later frames are not read.
+- The decoy signal needs an opening of at most 100 ms and a hold of at least
+  2 s; a 101 ms opening or a 1,999 ms hold does not count.
+- Small text on a very large canvas can read as near-blank on the survey
+  thumbnail; OCR would not read it after its own downscale either.
+- Of the later frames, the first one read gets a QR pass at any size when the
+  time left fits its predicted cost; on the second and third, a QR code is
+  decoded only when the frame is at most 4 MP.
+- Transparency is dropped when a frame is rendered, as on the single-frame
+  path, so text drawn only through the alpha channel can be lost.
+- Only GIF, WebP and APNG are read frame by frame; multi-page TIFF, animated
+  AVIF, MPO and multi-size ICO files are scanned on the image OpenCV decodes.
+
 Two reasons it is a process and not a thread:
 
 - **Memory.** Scanned on threads, the freed image buffers stay in the

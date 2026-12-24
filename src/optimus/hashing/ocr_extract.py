@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import re
-import time
 from typing import Any
 from urllib.parse import unquote, urlparse
-
-import cv2
-import numpy as np
 
 from optimus.hashing import lookalike_evidence
 
@@ -17,8 +13,8 @@ from optimus.hashing.lookalike import OFFICIAL_AI_DOMAINS as OFFICIAL_AI_DOMAINS
 from optimus.hashing.lookalike import is_lookalike as is_lookalike
 from optimus.hashing.markdown_marks import READING_BREAK, read_marks
 from optimus.hashing.obfuscated_words import deobfuscated_readings
-from optimus.hashing.ocr_metrics import record_ocr_run
-from optimus.hashing.ocr_tesseract import _ocr_confident_text, _ocr_simple, _preprocess_variants
+from optimus.hashing.ocr_read import _OCR_TOTAL_TIMEOUT_SECONDS as _OCR_TOTAL_TIMEOUT_SECONDS
+from optimus.hashing.ocr_read import extract_text as extract_text
 from optimus.hashing.unicode_fold import fold_text, latin_skeleton
 
 # URL extraction lives in its own module; re-exported for callers here.
@@ -162,69 +158,6 @@ _URL_BONUS_WEAK = 1
 
 
 # ---------------------------------------------------------------------------
-# OCR over an image
-# ---------------------------------------------------------------------------
-
-# Wall-clock budget shared by *all* preprocessing variants of one image. It has
-# to accommodate the whole set: a single variant of a 1600px image costs ~2.5s,
-# so a budget that only covers one pass silently truncates the multi-pass
-# design -- the first variant consumes it and the CLAHE/Otsu passes, which are
-# the ones that rescue low-contrast dark-mode screenshots, never run at all.
-_OCR_TOTAL_TIMEOUT_SECONDS = 8.0
-
-
-def extract_text(image_bytes: bytes, *, timeout: float | None = None) -> str:
-    """Extract text from an image via multi-pass Tesseract OCR.
-
-    Runs 2-3 preprocessing variants, deduplicates results, and filters
-    low-confidence tokens. Returns empty on any failure.
-
-    ``timeout`` is the total budget across every variant, defaulting to
-    :data:`_OCR_TOTAL_TIMEOUT_SECONDS`.
-    """
-    budget = _OCR_TOTAL_TIMEOUT_SECONDS if timeout is None else timeout
-    started = time.monotonic()
-    completed = 0
-    outcome = "error"
-    try:
-        arr = np.frombuffer(image_bytes, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is None:
-            outcome = "decode_failed"
-            return ""
-        variants = _preprocess_variants(img)
-        seen: set[str] = set()
-        combined: list[str] = []
-        outcome = "complete"
-        for v in variants:
-            remaining = budget - (time.monotonic() - started)
-            if remaining <= 0:
-                outcome = "budget_exhausted"
-                break
-            try:
-                text = _ocr_confident_text(v, timeout=remaining)
-            except Exception:
-                remaining = budget - (time.monotonic() - started)
-                if remaining <= 0:
-                    outcome = "budget_exhausted"
-                    break
-                text = _ocr_simple(v, timeout=remaining)
-            completed += 1
-            if text and text not in seen:
-                seen.add(text)
-                combined.append(text)
-        return "\n".join(combined).strip()
-    except Exception:
-        # Kept broad deliberately: this lane must never fail a detection. The
-        # counter is what makes that silence observable.
-        return ""
-    finally:
-        # In a finally so the swallowed-exception and decode-failure paths are
-        # counted too -- those are exactly the failures that were invisible.
-        record_ocr_run(seconds=time.monotonic() - started, variants=completed, outcome=outcome)
-
-
-# ---------------------------------------------------------------------------
 # URL repair — fix OCR-broken defanged URLs
 # ---------------------------------------------------------------------------
 
@@ -327,13 +260,15 @@ def find_phishing_signals(
         score += 3
     matched.extend(rule for rule in lookalike_evidence.rule_signals(lookalikes) if rule not in seen)
 
-    risk_level = "none"
+    return matched, score, risk_level_for(score)
+
+
+def risk_level_for(score: int) -> str:
+    """The risk level a total ``score`` reaches (see ``_RISK_THRESHOLDS``)."""
     for threshold, level in _RISK_THRESHOLDS:
         if score >= threshold:
-            risk_level = level
-            break
-
-    return matched, score, risk_level
+            return level
+    return "none"
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +348,11 @@ def analyze_image(image_bytes: bytes, *, timeout: float | None = None) -> dict[s
         {"text": str, "urls": list[str], "lookalikes": list[dict[str, str]],
          "signals": list[str], "risk_score": int, "risk_level": str}
     """
-    text = extract_text(image_bytes, timeout=timeout)
+    return analyze_text(extract_text(image_bytes, timeout=timeout))
+
+
+def analyze_text(text: str) -> dict[str, Any]:
+    """:func:`analyze_image` for text already read out of an image."""
     repaired = _repair_urls(text)
     urls = extract_urls(repaired)
     lookalikes: list[dict[str, str]] = []

@@ -162,7 +162,7 @@ from optimus.core.logging import get_logger
 from optimus.services.detection import riskscan_child
 
 
-def run(image_bytes, *, ocr_timeout):
+def run(image_bytes, *, ocr_timeout, deadline=None):
     try:
         raise ValueError("words read from the image")
     except ValueError:

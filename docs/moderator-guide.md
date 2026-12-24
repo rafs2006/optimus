@@ -295,6 +295,13 @@ What the OCR lane is scoring, and what to look for yourself:
   miss is not enough to send you a card, and short brands (Grok, Meta, X) get no
   near-miss check, so read the URL yourself even when the card lists no
   lookalike.
+- **Animated images.** The scan reads the frames that stay on screen, not
+  only the first one, so a GIF or WebP that flashes a blank frame and then holds
+  the scam is read on the held frame. That flash itself shows up as the
+  `decoy_frame` signal; it only adds weight to scam text and never raises a
+  card alone. A QR code that appears only on a later, very large frame (over
+  4 MP) may not be decoded, and none is when the scan runs short of time, so
+  check animated giveaway images for a code yourself.
 - **Urgency plus a deadline** — "first 100 users", "expires today", a countdown
   baked into the picture.
 - **Free Nitro / Steam gift / exchange-balance screenshots.** These are

@@ -1,7 +1,8 @@
 """Image preprocessing and the Tesseract readers behind OCR.
 
-Split from :mod:`optimus.hashing.ocr_extract`, whose ``extract_text`` runs
-these readers over each preprocessing variant within one time budget.
+Split from :mod:`optimus.hashing.ocr_extract`. ``extract_text`` in
+:mod:`optimus.hashing.ocr_read` runs these readers over each preprocessing
+variant within one time budget.
 """
 
 from __future__ import annotations

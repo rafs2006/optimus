@@ -133,7 +133,7 @@ import sys
 from optimus.services.detection import riskscan_child
 
 
-def run(image_bytes, *, ocr_timeout):
+def run(image_bytes, *, ocr_timeout, deadline=None):
     bytearray(2 * 1024 * 1024 * 1024)
     return {"findings": None, "ocr": None}
 
@@ -481,6 +481,7 @@ def test_limits_follow_the_ocr_budget() -> None:
     config = json.loads(argv[3])
     assert config["ocr_timeout"] == 3.0
     assert config["cpu_seconds"] == 33
+    assert config["wall_seconds"] == 33.0
     assert config["mem_bytes"] == limits.mem_bytes
     assert config["file_bytes"] == limits.file_bytes
 
