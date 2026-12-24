@@ -18,88 +18,44 @@ of moderators, not on members.
 from __future__ import annotations
 
 from optimus.contracts.events import OcrFindings
-from optimus.hashing.lookalike_evidence import floors_at_high, lookalike_entry
-from optimus.hashing.ocr_extract import (
-    _repair_urls,
-    analyze_image,
-    extract_urls,
-    find_phishing_signals,
-    normalize_domain,
-)
+from optimus.hashing.frame_select import is_animated
+from optimus.hashing.ocr_extract import analyze_image
 from optimus.hashing.qr_extract import extract_qr_urls
+from optimus.services.detection.riskscan_deadline import Deadline
+from optimus.services.detection.riskscan_findings import assess
+from optimus.services.detection.riskscan_frames import outranks, scan_animation, with_decoy
 
-#: Cap the URLs carried onto the review card -- embed field values are small
-#: and one hostile image could OCR into dozens of strings.
-_MAX_CARD_URLS = 5
+#: A still scan this strong is the answer: the later frames are not read.
+_STILL_IS_ENOUGH = frozenset({"high", "critical"})
 
 
-def scan(image_bytes: bytes, *, timeout: float | None = None) -> OcrFindings | None:
+def scan(
+    image_bytes: bytes, *, timeout: float | None = None, deadline: Deadline | None = None
+) -> OcrFindings | None:
     """Run the full OCR + QR risk analysis on one image (blocking; run off-loop).
 
     ``timeout`` caps the OCR stage across all of its preprocessing variants;
-    ``None`` uses the ocr_extract default.
+    ``None`` uses the ocr_extract default. ``deadline`` is when the scan must
+    be done, on the wall clock and on the process's CPU time, ``None`` for no
+    limit; only the animated stage below is fitted to it.
+
+    The image is scanned as a still first, exactly as for any image: OpenCV's
+    decode (frame 0 of an animation), the full OCR budget, one QR pass. An
+    animated GIF, WebP or APNG whose still scan stays below high is then
+    scanned on the later frames a viewer sees, on a budget of its own and only
+    while the deadline leaves room
+    (:mod:`optimus.services.detection.riskscan_frames`). The result is the
+    stronger of the two, so an animation never scores below its still scan.
 
     Returns ``None`` when there is nothing noteworthy: no text signals, no QR
     payloads, no lookalike domains.  Never raises -- every underlying stage
     already degrades to empty output on failure.
     """
-    analysis = analyze_image(image_bytes, timeout=timeout)
-    qr_payloads = extract_qr_urls(image_bytes)
-
-    urls: list[str] = list(analysis["urls"])
-    lookalikes: list[dict[str, str]] = list(analysis["lookalikes"])
-    _add_qr_payloads(qr_payloads, urls, lookalikes)
-
-    # Re-score with the QR-augmented URL/lookalike sets so "scam text + QR
-    # link" earns the same co-occurrence bonus as "scam text + typed link".
-    signals, score, risk_level = find_phishing_signals(
-        analysis["text"], urls=urls, lookalikes=lookalikes
-    )
-
-    # A lookalike domain is a strong signal even with no readable scam text
-    # (e.g. a QR-only image pointing at perplexity-claim.com): floor it at
-    # "high" so it reaches the mod queue instead of dying at "none". A guessed
-    # one (near miss, OCR reading) floors only beside a second signal: strong
-    # scam text, a lure word in its host, or a QR payload.
-    if floors_at_high(lookalikes, signals) and risk_level in ("none", "low", "medium"):
-        risk_level = "high"
-        score = max(score, 4)
-        if "lookalike_domain" not in signals:
-            signals = [*signals, "lookalike_domain"]
-
-    if risk_level == "none" and not qr_payloads:
-        return None
-
-    return OcrFindings(
-        risk_level=risk_level,
-        risk_score=score,
-        signals=signals,
-        lookalike_domains=[
-            f"{entry['domain']} \u2192 {entry['impersonating']}" for entry in lookalikes
-        ][:_MAX_CARD_URLS],
-        qr_urls=qr_payloads[:_MAX_CARD_URLS],
-    )
-
-
-def _add_qr_payloads(
-    qr_payloads: list[str], urls: list[str], lookalikes: list[dict[str, str]]
-) -> None:
-    """Add the URLs and lookalikes in ``qr_payloads`` to ``urls``, ``lookalikes``."""
-    for payload in qr_payloads:
-        # QR payloads are arbitrary text; run them through the same repair +
-        # extraction pipeline as OCR'd text so a defanged QR URL still parses.
-        # QR codes also often encode a bare domain with no scheme, which the
-        # URL regex won't match -- fall back to the whole payload then.
-        repaired = _repair_urls(payload)
-        candidates = extract_urls(repaired) or [repaired.strip()]
-        for candidate in candidates:
-            if not candidate:
-                continue
-            if candidate not in urls:
-                urls.append(candidate)
-            domain = normalize_domain(candidate)
-            if not domain or any(entry["domain"] == domain for entry in lookalikes):
-                continue
-            entry = lookalike_entry(candidate, domain, source="qr")
-            if entry:
-                lookalikes.append(entry)
+    still = assess(analyze_image(image_bytes, timeout=timeout), extract_qr_urls(image_bytes))
+    if not is_animated(image_bytes) or (still is not None and still.risk_level in _STILL_IS_ENOUGH):
+        return still
+    later = scan_animation(image_bytes, timeout=timeout, deadline=deadline)
+    if later is None:
+        return still
+    best = later.findings if outranks(later.findings, still) else still
+    return with_decoy(best) if later.decoy else best

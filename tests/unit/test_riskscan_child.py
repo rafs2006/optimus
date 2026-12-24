@@ -7,6 +7,7 @@ stdout and applies resource limits); the end-to-end tests in
 
 from __future__ import annotations
 
+import math
 import resource
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from prometheus_client import CollectorRegistry, Counter, Histogram
 from optimus.contracts.events import OcrFindings
 from optimus.hashing import ocr_metrics
 from optimus.services.detection import riskscan, riskscan_child
+from optimus.services.detection.riskscan_deadline import Deadline
 
 
 @pytest.fixture
@@ -57,22 +59,42 @@ def test_ocr_report_is_none_when_ocr_ran_more_than_once() -> None:
 def test_run_returns_findings_and_report(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_scan(data: bytes, *, timeout: float | None = None) -> OcrFindings:
-        seen.update(data=data, timeout=timeout)
+    def fake_scan(
+        data: bytes, *, timeout: float | None = None, deadline: Deadline | None = None
+    ) -> OcrFindings:
+        seen.update(data=data, timeout=timeout, deadline=deadline)
         ocr_metrics.record_ocr_run(seconds=0.5, variants=3, outcome="complete")
         return OcrFindings(risk_level="high", risk_score=5, signals=["claim"])
 
     monkeypatch.setattr(riskscan, "scan", fake_scan)
-    result = riskscan_child.run(b"img", ocr_timeout=4.0)
-    assert seen == {"data": b"img", "timeout": 4.0}
+    deadline = Deadline(wall=12.5)
+    result = riskscan_child.run(b"img", ocr_timeout=4.0, deadline=deadline)
+    assert seen == {"data": b"img", "timeout": 4.0, "deadline": deadline}
     assert result["findings"]["risk_level"] == "high"
     assert result["findings"]["signals"] == ["claim"]
     assert result["ocr"] == {"seconds": 0.5, "variants": 3, "outcome": "complete"}
 
 
+def test_scan_deadline_is_each_limit_less_the_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    margin = riskscan_child.DEADLINE_MARGIN_SECONDS
+    monkeypatch.setattr(resource, "getrlimit", lambda _which: (38, 39))
+    deadline = riskscan_child.scan_deadline({"wall_seconds": 38.0}, 100.0)
+    assert deadline is not None
+    assert (deadline.wall, deadline.cpu) == (138.0 - margin, 38.0 - margin)
+
+
+def test_scan_deadline_without_limits_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+    monkeypatch.setattr(resource, "getrlimit", lambda _which: unlimited)
+    assert riskscan_child.scan_deadline({}, 100.0) is None
+    deadline = riskscan_child.scan_deadline({"wall_seconds": 38.0}, 100.0)
+    assert deadline is not None
+    assert deadline.cpu == math.inf
+
+
 @pytest.mark.usefixtures("fresh_series")
 def test_run_reports_nothing_noteworthy_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(riskscan, "scan", lambda _data, *, timeout=None: None)
+    monkeypatch.setattr(riskscan, "scan", lambda _data, *, timeout=None, deadline=None: None)
     assert riskscan_child.run(b"img", ocr_timeout=None) == {"findings": None, "ocr": None}
 
 
@@ -143,3 +165,21 @@ def test_address_space_bytes_reads_this_process() -> None:
     size = riskscan_child.address_space_bytes()
     assert size is not None
     assert size > 0
+
+
+def test_load_scanner_loads_the_animation_readers_before_the_cap() -> None:
+    """Pillow is imported lazily by the frame reader; the child loads it up front."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys\n"
+        "from optimus.services.detection.riskscan_child import load_scanner\n"
+        "load_scanner()\n"
+        "mods = ('PIL.GifImagePlugin', 'PIL.PngImagePlugin', 'PIL.WebPImagePlugin')\n"
+        "print(all(m in sys.modules for m in mods))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True, timeout=60
+    )
+    assert out.stdout.strip() == "True"

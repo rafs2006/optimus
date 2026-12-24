@@ -170,7 +170,7 @@ def test_extract_text_budget_is_shared_across_every_variant(monkeypatch):
     import cv2
     import numpy as np
 
-    from optimus.hashing import ocr_extract
+    from optimus.hashing import ocr_extract, ocr_read
 
     img = np.random.randint(0, 255, (300, 400, 3), dtype=np.uint8)
     encoded = cv2.imencode(".png", img)[1].tobytes()
@@ -183,7 +183,7 @@ def test_extract_text_budget_is_shared_across_every_variant(monkeypatch):
         seen.append(timeout)
         return f"text-{len(seen)}"
 
-    monkeypatch.setattr(ocr_extract, "_ocr_confident_text", _fake)
+    monkeypatch.setattr(ocr_read, "_ocr_confident_text", _fake)
     out = ocr_extract.extract_text(encoded, timeout=9.0)
 
     assert len(seen) == variant_count, "a variant was starved of budget"
@@ -198,7 +198,7 @@ def test_extract_text_stops_once_the_budget_is_spent(monkeypatch):
     import cv2
     import numpy as np
 
-    from optimus.hashing import ocr_extract
+    from optimus.hashing import ocr_extract, ocr_read
 
     img = np.random.randint(0, 255, (300, 400, 3), dtype=np.uint8)
     encoded = cv2.imencode(".png", img)[1].tobytes()
@@ -209,8 +209,8 @@ def test_extract_text_stops_once_the_budget_is_spent(monkeypatch):
         calls.append(timeout)
         return "only-pass"
 
-    monkeypatch.setattr(ocr_extract, "_ocr_confident_text", _fake)
-    monkeypatch.setattr(ocr_extract.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(ocr_read, "_ocr_confident_text", _fake)
+    monkeypatch.setattr(ocr_read.time, "monotonic", lambda: next(clock))
     ocr_extract.extract_text(encoded, timeout=8.0)
 
     assert len(calls) == 1, "kept calling OCR after the budget was exhausted"
@@ -325,9 +325,9 @@ def test_extract_text_records_decode_failure():
 
 def test_extract_text_records_completion_and_variant_count(monkeypatch):
     """A clean run reports every variant it finished."""
-    from optimus.hashing import ocr_extract
+    from optimus.hashing import ocr_extract, ocr_read
 
-    monkeypatch.setattr(ocr_extract, "_ocr_confident_text", lambda _img, *, timeout: "text")
+    monkeypatch.setattr(ocr_read, "_ocr_confident_text", lambda _img, *, timeout: "text")
     encoded = _encoded_image()
     expected_variants = len(_preprocess_variants(_decode(encoded)))
 
@@ -349,13 +349,13 @@ def test_extract_text_records_budget_exhaustion(monkeypatch):
     """
     import time
 
-    from optimus.hashing import ocr_extract
+    from optimus.hashing import ocr_extract, ocr_read
 
     def _slow(_img, *, timeout):
         time.sleep(0.05)
         return "text"
 
-    monkeypatch.setattr(ocr_extract, "_ocr_confident_text", _slow)
+    monkeypatch.setattr(ocr_read, "_ocr_confident_text", _slow)
 
     before = _outcome_count("budget_exhausted")
     ocr_extract.extract_text(_encoded_image(), timeout=0.04)

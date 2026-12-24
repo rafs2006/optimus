@@ -8,7 +8,7 @@ and extract_text keeps calling them under their old names.
 import ast
 from pathlib import Path
 
-from optimus.hashing import ocr_extract, ocr_tesseract
+from optimus.hashing import ocr_extract, ocr_read, ocr_tesseract
 
 _TEXT_RULES = "optimus.hashing.ocr_extract"
 
@@ -25,9 +25,10 @@ def _imported_modules(path: Path) -> set[str]:
 
 
 def test_extract_text_runs_the_moved_readers() -> None:
-    assert ocr_extract._ocr_confident_text is ocr_tesseract._ocr_confident_text
-    assert ocr_extract._ocr_simple is ocr_tesseract._ocr_simple
-    assert ocr_extract._preprocess_variants is ocr_tesseract._preprocess_variants
+    assert ocr_extract.extract_text is ocr_read.extract_text
+    assert ocr_read._ocr_confident_text is ocr_tesseract._ocr_confident_text
+    assert ocr_read._ocr_simple is ocr_tesseract._ocr_simple
+    assert ocr_read._preprocess_variants is ocr_tesseract._preprocess_variants
 
 
 def test_the_readers_do_not_import_the_text_rules() -> None:

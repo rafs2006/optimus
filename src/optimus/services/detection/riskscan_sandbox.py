@@ -61,11 +61,18 @@ _CHILD_MODULE = "optimus.services.detection.riskscan_child"
 #: Tesseract: interpreter start, importing OpenCV, the full-resolution decode
 #: and QR detection. QR detection is the open-ended part: on synthetic 24 MP
 #: JPEGs it took from a few seconds to well over ten on an idle core, and it
-#: had no limit at all before. Generous on purpose, so a slow or busy host does
-#: not start losing findings that the in-process scan used to deliver.
+#: had no limit at all before; the slowest 47.6 MP animation measured took 30 s
+#: on the still scan alone. An animated image's later frames are read only in
+#: what this leaves: the child passes its wall and its CPU limit (``cpu_seconds``
+#: below, which multithreaded OpenCV can spend faster than wall time), each
+#: less a margin, to the scan as a deadline. The animated stage starts only
+#: with room on both for its survey and render (3 s each) and a read, and
+#: starts no OCR share or QR pass that either cannot fit (see riskscan_frames).
+#: Generous on purpose, so a slow or busy host does not start losing findings
+#: that the in-process scan used to deliver.
 _OVERHEAD_SECONDS = 30.0
-#: ``_OCR_TOTAL_TIMEOUT_SECONDS`` in optimus.hashing.ocr_extract, which cannot
-#: be imported here without OpenCV. A test keeps the two equal.
+#: ``_OCR_TOTAL_TIMEOUT_SECONDS`` in optimus.hashing.ocr_read, which cannot be
+#: imported here without OpenCV. A test keeps the two equal.
 _DEFAULT_OCR_SECONDS = 8.0
 
 SCAN_CHILD_OUTCOME = Counter(
@@ -185,6 +192,8 @@ def _child_env(tmpdir: str) -> dict[str, str]:
 def _child_argv(limits: ScanLimits) -> list[str]:
     config = {
         "ocr_timeout": limits.ocr_timeout,
+        # The child fits its optional animated stage inside this.
+        "wall_seconds": limits.wall_timeout,
         "cpu_seconds": math.ceil(limits.wall_timeout),
         "mem_bytes": limits.mem_bytes,
         "file_bytes": limits.file_bytes,
