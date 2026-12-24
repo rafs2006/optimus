@@ -69,6 +69,14 @@ Authoritative version with tables, subjects, and stream config lives at
   images it has seen. This limits resources; it is not an isolation boundary
   (same user). See [`docs/architecture.md`](docs/architecture.md#risk-scan-sandbox)
   and the throughput and `ack_wait` notes in [`docs/capacity.md`](docs/capacity.md#known-limits).
+  Since #109 the scan has two stages: stage one is the still scan of frame 0,
+  unchanged; only when it stays below high and the image is an animation (GIF,
+  animated WebP, APNG) does stage two read up to three later frames with an OCR
+  budget of its own, started only when the child's wall clock and CPU limit
+  both leave at least 10 s. The stronger result wins, so an animated scan never
+  scores below the still scan, and stills pay nothing new. The child's limits
+  are unchanged; the known limits are listed in
+  [`docs/architecture.md`](docs/architecture.md#risk-scan-sandbox).
 - **At-least-once + idempotency**: Redis-backed per-attachment idempotency keys
   make redelivery safe.
 - **Discord-side controls** live in `moderation`: circuit breaker, per-guild
@@ -445,6 +453,13 @@ the plan is versioned with the code.
   `visit perp1exity.ai` alone scores none, and the short brands grok, meta and
   x take no near miss (`metta.ai` is clean). Is that the right trade on live
   traffic once the OCR/QR lane is measured (item 1)?
+- Since #109 a near-blank opening frame flashed before a held frame adds the
+  one-point `decoy_frame` signal, so a weak text signal plus a decoy can reach
+  high by design, and animated scans take longer in the child (about 2.7–5.4 s
+  instead of about 1–2.4 s on the PR's samples). Does `decoy_frame` push benign
+  animations into the moderator queue, or animated traffic push handler time
+  towards the consumer's `ack_wait`, on live traffic
+  (`risk_scan_frames_read` / `risk_scan_frames_skipped` logs and the queue)?
 - Is `simple` mode a permanent supported path or a demo? If permanent, it
   deserves its own capacity note in `docs/capacity.md` (currently focused on
   distributed).
@@ -453,7 +468,7 @@ the plan is versioned with the code.
 
 - Event contracts: [`src/optimus/contracts/events.py`](src/optimus/contracts/events.py)
 - Bus (JetStream / in-process): [`src/optimus/bus/`](src/optimus/bus/)
-- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/); lookalike detection is `lookalike.py` (strong and weak rules), `brand_owned.py` (owner and tenant zones) and `lookalike_evidence.py` (how much a hit weighs in the risk score, since #106); the risk-scan child and its parent-side sandbox live in [`src/optimus/services/detection/`](src/optimus/services/detection/) (`riskscan_child.py`, `riskscan_sandbox.py`, since #84)
+- Hashing (ensemble, MIH, decoder sandbox, OCR/QR): [`src/optimus/hashing/`](src/optimus/hashing/); lookalike detection is `lookalike.py` (strong and weak rules), `brand_owned.py` (owner and tenant zones) and `lookalike_evidence.py` (how much a hit weighs in the risk score, since #106); the risk-scan child and its parent-side sandbox live in [`src/optimus/services/detection/`](src/optimus/services/detection/) (`riskscan_child.py`, `riskscan_sandbox.py`, since #84); since #109 `hashing/frame_select.py` picks the animated frames to read, `riskscan_frames.py` and `riskscan_deadline.py` run and bound the second stage, `hashing/ocr_read.py` holds the OCR read loop and `riskscan_findings.py` assembles findings
 - Services: [`src/optimus/services/`](src/optimus/services/)
 - Code more than one service needs (review cards, permissions, failures, outcomes, audit reasons): [`src/optimus/shared/`](src/optimus/shared/). Services never import each other; CI enforces that with `lint-imports` and caps file and function size with `scripts/check_structure.py` (since #80). Since #83 the file-size ceilings cover every `*.py` file git knows about (application code, tests, scripts and benchmarks; applied Alembic revisions in `migrations/versions/` are exempt), while function size and complexity stay scoped to `src/optimus`; an oversized file is split by domain, one concern per module. Agent rules are in [`AGENTS.md`](AGENTS.md); see [`docs/architecture.md`](docs/architecture.md#code-boundaries-and-size)
 - Core resilience (circuit, ratelimit, idempotency, readiness): [`src/optimus/core/`](src/optimus/core/)
@@ -505,3 +520,5 @@ the plan is versioned with the code.
 <!-- decision:rafs2006/optimus#89 --> Applied: after a ban, a 5-minute in-memory trail of message IDs (no content) lets the bot delete the uploader's messages Discord's ban purge missed, at most 25 per ban through the moderation executor's rate budget, in `simple` mode only - from #89.
 
 <!-- decision:rafs2006/optimus#106 --> Applied: a lookalike domain's evidence decides its weight: strong rules or a lure word in the host floor the OCR/QR scan at high, a weak near miss or OCR reading floors only beside a second signal, and brand-owned hosts are split into trusted owner zones and tenant zones whose tenant labels are judged as new hosts - from #106.
+
+<!-- decision:rafs2006/optimus#109 --> Applied: the OCR/QR risk scan reads animated images in two stages, the unchanged still scan of frame 0 first and up to three longest-displayed later frames only when that stays below high and the child's wall and CPU limits leave at least 10 s, keeping the stronger result so an animated scan never scores below the still scan; a flashed near-blank opening adds a one-point `decoy_frame` signal - from #109.
