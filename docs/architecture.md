@@ -529,11 +529,14 @@ query filters by `guild_id`; no raw SQL/`text()` interpolation). Key tables:
 - **global_hashes** / **global_hash_approvals** / **global_submitters** —
   the signed cross-guild promoted-hash database and its approval/reputation
   bookkeeping.
-- **detections** — one row per *flagged* image (verdict, distances, action taken,
-  unique `idempotency_key`, and since migration `0012` the nullable
-  `review_message_id` of the per-message review card); the audit backbone. An image that matches nothing
-  writes no row at all: the coordinator returns on a `Decision.NONE` outcome
-  before the audit step, so a clean scan leaves no trace.
+- **detections** — one row per image checked, including clean scans.
+  [DetectionService](../src/optimus/services/detection/service.py) saves the
+  row before publishing the verdict, so a later `Decision.NONE` skips the
+  moderation action, not the initial write. The row holds the guild, channel,
+  message, attachment and uploader IDs, available fingerprints and distances,
+  verdict, unique `idempotency_key`, action taken and nullable
+  `review_message_id`, not message text or image bytes. The scheduler deletes
+  rows according to the guild's `retention_days` (30 by default).
 - **appeals**, **mod_actions**, **stats_rollups**, **evidence**, **users_optout** —
   appeals workflow, moderation audit, periodic rollups, and optional evidence
   pointers. `users_optout` is a dormant table: it is no longer read on the scan

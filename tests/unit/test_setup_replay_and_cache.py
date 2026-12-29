@@ -45,7 +45,9 @@ def _make_deps(session: AsyncSession) -> DbDeps:
     return DbDeps(session, _NoopRateLimiter(), get_settings())  # type: ignore[arg-type]
 
 
-async def _persist_detection(session: AsyncSession, *, created_at: datetime, key: str) -> Detection:
+async def _persist_detection(
+    session: AsyncSession, *, created_at: datetime, key: str, verdict: str = "scam"
+) -> Detection:
     """Persist a minimal detection row for the given guild.
 
     Only the fields the ``/setup`` replay actually reads are populated -- the
@@ -60,7 +62,7 @@ async def _persist_detection(session: AsyncSession, *, created_at: datetime, key
         uploader_id=42,
         distances={},
         hashes=None,
-        verdict="scam",
+        verdict=verdict,
         action_taken="delete",
         idempotency_key=key,
         created_at=created_at,
@@ -170,6 +172,21 @@ async def test_count_unreported_since_matches_list(session: AsyncSession) -> Non
     rows = await repo.list_unreported_since(since, limit=50)
     count = await repo.count_unreported_since(since)
     assert count == len(rows) == 3
+
+
+async def test_setup_replay_counts_and_limits_only_suspect_verdicts(session: AsyncSession) -> None:
+    now = datetime.now(UTC)
+    # Newer non-flagged scans must not displace review cards under the cap.
+    for age, verdict in enumerate(("clean", "non_decision", "ambiguous", "scam")):
+        await _persist_detection(
+            session, created_at=now - timedelta(minutes=age), key=f"replay-{age}", verdict=verdict
+        )
+    repo = DetectionRepository(session, GUILD_ID)
+    since = now - timedelta(days=3)
+    rows = await repo.list_unreported_since(since, limit=2)
+    count = await repo.count_unreported_since(since)
+    assert [row.verdict for row in rows] == ["ambiguous", "scam"]
+    assert count == len(rows) == 2
 
 
 async def test_list_unreported_since_respects_limit(session: AsyncSession) -> None:

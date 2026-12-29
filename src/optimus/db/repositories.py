@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import ColumnElement, CursorResult, and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from optimus.contracts.events import Verdict
 from optimus.db.models import (
     Appeal,
     DeploymentBoot,
@@ -701,23 +702,24 @@ class DetectionRepository:
         await self._session.flush()
         return cast("CursorResult[Any]", result).rowcount or 0
 
-    async def list_unreported_since(self, since: datetime, *, limit: int) -> Sequence[Detection]:
-        """Detections in this guild with no card posted yet, newest-first.
+    def _unreported_since(self, since: datetime) -> ColumnElement[bool]:
+        return and_(
+            Detection.guild_id == self._guild_id,
+            Detection.verdict.in_((Verdict.SCAM.value, Verdict.AMBIGUOUS.value)),
+            Detection.reported_at.is_(None),
+            Detection.created_at >= since,
+        )
 
-        The ``/setup`` backlog replay reads this: everything the join backfill
-        (or any other path) landed with ``review_channel_id=None`` sits here
-        with ``reported_at IS NULL``. Bounded by ``since`` (a 3-day window is
-        the join backfill's own scope, so replay cannot surface anything the
-        backfill would not have produced) and ``limit`` (newest first, so a
-        noisy backfill truncates the oldest end rather than the freshest).
+    async def list_unreported_since(self, since: datetime, *, limit: int) -> Sequence[Detection]:
+        """Suspect detections in this guild with no card posted yet, newest-first.
+
+        Clean scans and non-decisions also have no report timestamp, but
+        must never consume a slot in the bounded ``/setup`` replay. The
+        replay window matches the join backfill's three-day scope.
         """
         stmt = (
             select(Detection)
-            .where(
-                Detection.guild_id == self._guild_id,
-                Detection.reported_at.is_(None),
-                Detection.created_at >= since,
-            )
+            .where(self._unreported_since(since))
             .order_by(Detection.created_at.desc())
             .limit(limit)
         )
@@ -730,11 +732,7 @@ class DetectionRepository:
         larger than the cap, the card note says "N more not shown" so a
         moderator can see that the replay was bounded rather than complete.
         """
-        stmt = select(func.count()).where(
-            Detection.guild_id == self._guild_id,
-            Detection.reported_at.is_(None),
-            Detection.created_at >= since,
-        )
+        stmt = select(func.count()).where(self._unreported_since(since))
         return int((await self._session.execute(stmt)).scalar_one())
 
     async def set_hashes(self, detection_id: int, hashes: dict[str, int]) -> int:
