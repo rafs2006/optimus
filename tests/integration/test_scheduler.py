@@ -119,6 +119,47 @@ async def _count(scope: SessionScope, model: object) -> int:
     return len(rows)
 
 
+async def test_retention_covers_guilds_without_a_config_row(scope: SessionScope) -> None:
+    from optimus.db.models import Appeal
+
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    old, new = now - timedelta(days=40), now - timedelta(days=5)
+    # Guild 1 is configured with a 7-day window; guild 2 has no guilds row.
+    await _add_guild(scope, 1, retention_days=7)
+    await _add_detection(scope, 1, key="g1-10d", created=now - timedelta(days=10))
+    await _add_detection(scope, 1, key="g1-3d", created=now - timedelta(days=3))
+    # Guild 3 set a window longer than the default; it must not be shortened.
+    await _add_guild(scope, 3, retention_days=365)
+    await _add_detection(scope, 3, key="g3-old", created=old)
+    await _add_detection(scope, 2, key="g2-old", created=old)
+    kept = await _add_detection(scope, 2, key="g2-new", created=new)
+    await _add_appeal(scope, 2, kept, created=old)
+    await _add_appeal(scope, 2, kept, created=new)
+    async with scope() as s:
+        for created in (old, new):
+            s.add(
+                ModAction(
+                    guild_id=2,
+                    actor_id=0,
+                    action="delete_ban",
+                    target="4",
+                    payload={},
+                    created_at=created,
+                )
+            )
+
+    deleted = await tasks.enforce_retention(scope, default_days=30, now=now)
+
+    assert deleted == 4
+    async with scope() as s:
+        keys = (await s.execute(Detection.__table__.select())).fetchall()
+        appeals = (await s.execute(Appeal.__table__.select())).fetchall()
+        actions = (await s.execute(ModAction.__table__.select())).fetchall()
+    assert sorted(row.idempotency_key for row in keys) == ["g1-3d", "g2-new", "g3-old"]
+    assert [row.created_at.replace(tzinfo=UTC) for row in appeals] == [new]
+    assert [row.created_at.replace(tzinfo=UTC) for row in actions] == [new]
+
+
 async def test_purge_disabled_by_default_keeps_everything(scope: SessionScope) -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
     await _add_guild(scope, 1)

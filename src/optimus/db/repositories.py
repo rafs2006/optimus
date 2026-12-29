@@ -954,11 +954,6 @@ class GuildListRepository:
         stmt = select(Guild.guild_id)
         return (await self._session.execute(stmt)).scalars().all()
 
-    async def retention_days(self, guild_id: int) -> int | None:
-        """Return a guild's configured retention window in days."""
-        stmt = select(Guild.retention_days).where(Guild.guild_id == guild_id)
-        return (await self._session.execute(stmt)).scalar_one_or_none()
-
 
 class UserOptoutRepository:
     """Tracks users who have exercised their right to erasure (not guild-scoped)."""
