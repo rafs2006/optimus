@@ -151,7 +151,9 @@ on screen, not only the first one. Weak marketing
 words beside a link, and links to official domains, are kept below the bar so
 ordinary screenshots don't fill the queue. High/critical
 findings go to the **mod queue as ambiguous** with the evidence on the review
-card — this lane never deletes, bans, or stores a hash on its own. Disable with
+card — this lane never deletes, bans, or adds a hash to the blocklist on its own.
+Every check, including a clean scan, leaves a
+[scan record](docs/for-members.md#your-data). Disable the risk scan with
 `OPTIMUS_DETECTION_OCR_RISK_SCAN=false` if you'd rather run hashes alone.
 
 ## More

@@ -29,8 +29,8 @@ what it stores, how long it keeps it, and how to request deletion.
 [BOT NAME] detects known scam / malicious images posted in your server by
 comparing posted images against a database of image **fingerprints** (perceptual
 hashes). When a posted image matches a known-bad fingerprint, the Bot may take a
-configured moderation action (e.g. delete the message, time out the uploader)
-and record that a detection occurred.
+configured moderation action (e.g. delete the message, time out the uploader).
+The Bot records the scan whether or not it finds a match.
 
 To do this the Bot uses Discord's **Message Content** privileged intent so it can
 see image attachments in messages.
@@ -44,10 +44,10 @@ see image attachments in messages.
   processing.
 - **Message text.** The Bot reads message content only to find image
   attachments. Message text is not stored.
-- **Recent message IDs.** For about 5 minutes the Bot keeps, in memory only, the
-  server, author, channel and message IDs of recent messages, so that after a
-  ban it can delete messages the ban's own purge missed. No content is kept,
-  nothing is written to disk, and the IDs expire on their own.
+- **Recent message history.** In simple mode, the Bot keeps a five-minute
+  list of server, author, channel and message IDs in memory to delete
+  messages missed by Discord's ban purge. This temporary list is separate
+  from the scan records described below.
 
 ## What we store
 
@@ -59,10 +59,10 @@ images:
   (horizontally-flipped) variants** so trivially mirrored re-uploads are still
   caught. Optionally, a numeric embedding vector for ambiguous-match
   confirmation. These are derived from images but cannot reconstruct them.
-- **Detection metadata.** For each detection: the Discord guild, channel,
-  message, attachment, and uploader IDs; the match verdict and per-algorithm
-  distances; the moderation action taken; and a timestamp. **No image is stored
-  with a detection.**
+- **Detection metadata.** For each image checked, including clean scans:
+  the Discord server, channel, message, attachment, and uploader IDs; the
+  verdict; available fingerprints and match distances; any moderation action
+  taken; and a timestamp. **No image is stored with a detection.**
 - **Appeals.** If a user appeals a moderation action, the appeal record and its
   status/resolution.
 - **Per-guild configuration.** Settings a server admin chooses (sensitivity,
@@ -87,13 +87,13 @@ time-to-live, retrievable only via a presigned link.
 
 ## Data retention
 
-[BOT NAME] [does / does not] enforce automatic retention. Stored detection and
-appeal records are retained for **[N] days** and then automatically purged in
-batches by a scheduled job, configured via `OPTIMUS_DETECTION_RETENTION_DAYS`.
+[BOT NAME] automatically deletes scan and appeal records on each server's
+retention schedule (30 days by default).
 
-> **Operators:** if `OPTIMUS_DETECTION_RETENTION_DAYS` is unset, retention is
-> disabled and records are kept indefinitely — say so honestly here and state how
-> a user can request deletion instead. If set, fill in **[N]** with the value.
+> **Operators:** confirm the scheduler is running and describe any shorter
+> deployment-wide limit you set. Leaving `OPTIMUS_DETECTION_RETENTION_DAYS`
+> unset disables only the additional deployment-wide purge, not each server's
+> `retention_days` schedule.
 
 ## Legal basis and use
 

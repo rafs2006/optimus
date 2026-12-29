@@ -14,9 +14,9 @@ work on somebody. Images are the only thing it acts on.
 - **Not your text.** Discord hands the bot the whole message so it can find the
   attachments and links in it, but no message content is stored, logged, or
   shown to a moderator. Nothing is kept of what you wrote.
-- **For 5 minutes, which messages you posted where.** Only message and channel
-  IDs, kept in the bot's memory, so that if you are banned for a scam the bot
-  can delete the messages Discord's ban purge missed. Then they are forgotten.
+- **Recent messages.** In simple mode, the bot keeps a five-minute list of
+  server, user, channel, and message IDs in memory to delete messages that
+  Discord's ban purge missed. This list is separate from [scan records](#your-data).
 - **Not your DMs.** Optimus only sees channels inside the server.
 - When the bot first joins a server it also takes a pass over recent history,
   because scam waves usually start before somebody installs a bot.
@@ -25,9 +25,10 @@ work on somebody. Images are the only thing it acts on.
 
 Each image is reduced to a short **fingerprint** — a few numbers that survive
 cropping, recoloring, and re-compression — and compared against the list of scam
-images this server's moderators have blocked. The image itself is not kept; only
-the fingerprint. (A server can optionally turn on evidence copies for
-moderators; that setting is **off** by default.)
+images this server's moderators have blocked. The bot saves the fingerprint
+in a [scan record](#your-data), not the image itself. Optional evidence
+storage is off by default. Turning it on alone does not save flagged images:
+the operator would also have to modify the bot to store copies.
 
 Three things can happen:
 
@@ -71,20 +72,21 @@ turned evil — reporting it fast is how its owner gets it back.
 
 ## Your data
 
-- **What is kept:** image fingerprints, and the ids needed to act on a detection
-  (which user, which channel, which message). Records are deleted on the
-  server's retention schedule — 30 days unless its moderators changed it.
-- **What is never kept:** your message text, and the images themselves. Nothing
-  at all is recorded for an image that doesn't match — not even a note that it
-  was checked. If you have never been flagged, there is no record of you.
+- **What is kept:** the bot records every image it checks, even when the
+  result is clean. Each record includes the result, the image fingerprint
+  when available, your user ID, and the server, channel, message, and
+  attachment IDs. The bot deletes scan records on the server's retention
+  schedule (30 days by default).
+- **What the standard bot does not keep:** your message text or the images
+  themselves.
 - **There is no opt-out from scanning.** You are posting publicly in a server
   whose owners chose to run this bot, and an opt-out would just be a way to
-  grant yourself immunity before posting a scam. Only a server's own moderators
-  can exempt someone, by marking them as trusted.
+  grant yourself immunity before posting a scam. Moderators have no command
+  to exempt individual members.
 - **To ask what is held about you, or to request erasure**, email
   [alexr@perplexity.ai](mailto:alexr@perplexity.ai) with your Discord
   username. See the [privacy policy](https://alexr-pplx.github.io/optimus/privacy)
-  for the full detail. Note that records are deleted automatically within 30 days anyway.
+  for the full details.
 - If a server has a privacy policy from its host, it will say more about how
   they run the bot.
 

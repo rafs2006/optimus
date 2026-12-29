@@ -351,9 +351,12 @@ There is no member-facing opt-out from scanning. A member who wants to know
 what is held about them, or wants it erased, emails the address in the
 [privacy policy](privacy-policy.md); requests are handled by the bot's operator,
 not by you. Detections, appeals, and audit rows are deleted automatically after
-30 days (or your server's configured window). If you want to exempt a specific
-person from scanning, mark them as a trusted user — that is a moderator
-decision, deliberately not a member one.
+30 days (or your server's configured window).
+
+There is no command to exempt a member, role, or channel from scanning.
+The bot honors exclusions already stored in its database, but only someone
+with database access can add them. For bots and webhooks, use
+`/config set` to change `optin_scan_bots` (off by default).
 
 ## Commands
 
@@ -538,9 +541,10 @@ community can ever cause action on your server**:
   and global votes; hitting one is an explicit "try later" reply.
 - **`/config view` explains every setting inline** — each field shows its
   current value, what it does, and its default, so you rarely need this page.
-- **Privacy:** no message text and no images are stored — only perceptual
-  hashes and the ids needed to act on a detection, and only for images that
-  were actually flagged. `/delete_server_data` wipes this server's data in
+- **Privacy:** every image checked, including a clean one, gets a
+  [scan record](for-members.md#your-data) with the result, fingerprint
+  when available, and Discord IDs. The bot does not store message text or
+  the image itself. `/delete_server_data` wipes this server's data in
   full. Members ask about their own data by email; see the
   [privacy policy](privacy-policy.md).
 - **Web dashboard (optional):** if whoever hosts the bot has enabled it, you
