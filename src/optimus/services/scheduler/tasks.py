@@ -22,6 +22,7 @@ from optimus.db.repositories import (
     delete_appeals_before,
     delete_detections_before,
 )
+from optimus.db.retention import RetentionRepository
 
 
 def hour_bucket(moment: datetime) -> datetime:
@@ -34,18 +35,17 @@ async def enforce_retention(
 ) -> int:
     """Delete detections/appeals/mod-actions past each guild's retention window.
 
+    Covers every guild that holds such rows, configured or not; a guild with
+    no ``guilds`` row uses ``default_days``.
+
     Returns the total number of rows deleted across all guilds.
     """
     moment = now or datetime.now(UTC)
     deleted = 0
     async with scope() as session:
-        guild_ids = list(await GuildListRepository(session).all_ids())
-        retention = {
-            gid: (await GuildListRepository(session).retention_days(gid) or default_days)
-            for gid in guild_ids
-        }
-    for gid in guild_ids:
-        cutoff = moment - timedelta(days=retention[gid])
+        retention = await RetentionRepository(session).windows(default_days=default_days)
+    for gid, days in retention.items():
+        cutoff = moment - timedelta(days=days)
         async with scope() as session:
             deleted += await DetectionRepository(session, gid).delete_older_than(cutoff)
             deleted += await AppealRepository(session, gid).delete_older_than(cutoff)

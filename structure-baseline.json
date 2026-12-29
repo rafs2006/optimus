@@ -3,7 +3,7 @@
     "benchmarks/soak/driver.py": 675,
     "src/optimus/core/config.py": 541,
     "src/optimus/dashboard/service.py": 590,
-    "src/optimus/db/repositories.py": 1037,
+    "src/optimus/db/repositories.py": 1032,
     "src/optimus/services/gateway/bot.py": 575,
     "src/optimus/services/interactions/commands.py": 513,
     "src/optimus/services/interactions/handlers.py": 1769,
