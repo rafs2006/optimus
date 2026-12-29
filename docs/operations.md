@@ -14,6 +14,9 @@ disk usage. Two independent mechanisms trim them:
 1. **Per-guild retention** (`enforce_retention`, the legacy `retention` job).
    Each guild's `retention_days` config (default 30) is honoured: detections,
    appeals, and mod-actions older than that window are deleted on every run.
+   Guilds that still hold such rows but have no `guilds` config row (never
+   configured, or the row was deleted) are swept too, at the default window
+   (`RetentionRepository.windows()` in `db/retention.py`).
    This is per-tenant policy and always on.
 2. **Deployment-wide purge** (`purge_old_data`, the `retention_purge` job).
    An operator-level floor governed by `OPTIMUS_DETECTION_RETENTION_DAYS`.

@@ -536,7 +536,8 @@ query filters by `guild_id`; no raw SQL/`text()` interpolation). Key tables:
   message, attachment and uploader IDs, available fingerprints and distances,
   verdict, unique `idempotency_key`, action taken and nullable
   `review_message_id`, not message text or image bytes. The scheduler deletes
-  rows according to the guild's `retention_days` (30 by default).
+  rows according to the guild's `retention_days` (30 by default), including
+  rows for a guild with no `guilds` row, which get the default window.
 - **appeals**, **mod_actions**, **stats_rollups**, **evidence**, **users_optout** —
   appeals workflow, moderation audit, periodic rollups, and optional evidence
   pointers. `users_optout` is a dormant table: it is no longer read on the scan
